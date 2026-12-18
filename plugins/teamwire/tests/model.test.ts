@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Member } from '../types'
-import { fromAgent, shapeOf, launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
+import { fromAgent, modeOfArgs, modeOnScreen, shapeOf, launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
 
 test('herdrCalls finds who the lead talks to, through quotes, options and chains', async () => {
   expect(herdrCalls(`herdr agent prompt wN:p2 "Review the diff; report \\"only\\" bugs" --wait --timeout 120000`)).toEqual([
@@ -334,4 +334,28 @@ test('a command as its shape: syntax, herdr verbs and flags stay; names, paths, 
     `<words>() { herdr agent prompt "$1" "$2" --wait --timeout <n>; }; <words> MEMBER1 "<words>"`,
   )
   expect(shapeOf(`herdr pane run PANE1 'claude-yolo "Read ~/work/brief.md and do it"'`)).toBe(`herdr pane run PANE1 'claude-yolo "<words> <path> <words> do <words>"'`)
+})
+
+test("a member's permission mode, one word whatever its CLI calls it: from its launch flags, or a footer that says it", async () => {
+  expect(modeOfArgs('claude', ['--dangerously-skip-permissions', '--resume', 'x'])).toBe('bypass')
+  expect(modeOfArgs('claude', ['--permission-mode', 'acceptEdits'])).toBe('accept edits')
+  expect(modeOfArgs('claude', ['--permission-mode=plan'])).toBe('plan')
+  // No flag: its settings decide, and its footer tells.
+  expect(modeOfArgs('claude', ['--resume', 'x'])).toBeUndefined()
+  expect(modeOfArgs('codex', ['--dangerously-bypass-approvals-and-sandbox'])).toBe('bypass')
+  expect(modeOfArgs('codex', ['--full-auto'])).toBe('auto')
+  expect(modeOfArgs('codex', ['-a', 'never', '-s', 'danger-full-access'])).toBe('bypass')
+  expect(modeOfArgs('codex', ['-a', 'on-request'])).toBe('asks')
+  expect(modeOfArgs('codex', [])).toBe('default')
+  expect(modeOfArgs('grok', ['--always-approve'])).toBe('bypass')
+  expect(modeOfArgs('grok', [])).toBe('default')
+  expect(modeOfArgs('devin', ['--permission-mode', 'bypass'])).toBe('bypass')
+  expect(modeOfArgs('gemini', ['--approval-mode', 'auto_edit'])).toBe('accept edits')
+  expect(modeOfArgs('gemini', ['--yolo'])).toBe('bypass')
+  expect(modeOnScreen('claude', 'x\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents')).toBe('bypass')
+  expect(modeOnScreen('claude', 'x\n  ⏵⏵ accept edits on · 1 shell · ↓ to manage')).toBe('accept edits')
+  expect(modeOnScreen('claude', 'x\n  ⏸ plan mode on (shift+tab to cycle)')).toBe('plan')
+  expect(modeOnScreen('claude', 'x\n  ? for shortcuts')).toBe('default')
+  expect(modeOnScreen('claude', 'a dialog is open')).toBeUndefined()
+  expect(modeOnScreen('devin', 'SWE-2 Flash Medium · bypass                    167k (64%)')).toBe('bypass')
 })

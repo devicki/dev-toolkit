@@ -417,6 +417,54 @@ export function shapeOf(text: string, vars = new Map<string, string>()): string 
     .replace(/<w>(?:\s+<w>)*/g, '<words>')
 }
 
+/** A permission mode as one word, whatever the CLI calls it: every skip-all mode is `bypass`. */
+export function modeWord(mode: string): string {
+  const m = mode.trim()
+  if (/^(bypass(permissions)?|yolo|always[-_]approve)$/i.test(m)) return 'bypass'
+  if (/^(acceptedits|accept[- _]edits|auto[-_]edit)$/i.test(m)) return 'accept edits'
+  if (/^dontask$/i.test(m)) return "don't ask"
+  return m.toLowerCase()
+}
+
+/**
+ * The permission mode a CLI agent was started in, from its own argv (herdr's `pane process-info`); undefined where its flags say nothing
+ * (its settings decide, and its footer may tell). Each CLI's skip-all flag reads `bypass`.
+ */
+export function modeOfArgs(agent: string, argv: string[]): string | undefined {
+  const val = (...names: string[]) => {
+    for (let i = 0; i < argv.length; i++) {
+      for (const n of names) {
+        if (argv[i] === n) return argv[i + 1]
+        if (argv[i]!.startsWith(`${n}=`)) return argv[i]!.slice(n.length + 1)
+      }
+    }
+  }
+  const has = (...flags: string[]) => argv.some(a => flags.includes(a))
+  if (has('--dangerously-skip-permissions', '--dangerously-bypass-approvals-and-sandbox', '--yolo', '--always-approve', '-y')) return 'bypass'
+  const mode = val('--permission-mode', '--approval-mode')
+  if (mode) return modeWord(mode)
+  if (agent === 'codex') {
+    if (has('--full-auto')) return 'auto'
+    const ask = val('-a', '--ask-for-approval')
+    if (ask) return ask === 'never' ? (val('-s', '--sandbox') === 'danger-full-access' ? 'bypass' : 'never asks') : 'asks'
+    return 'default'
+  }
+  if (agent === 'grok') return 'default'
+}
+
+/** The permission mode a Claude Code or Devin footer shows now; undefined when the footer says nothing of it. */
+export function modeOnScreen(agent: string, screen: string): string | undefined {
+  const tail = screen.split('\n').filter(l => l.trim()).slice(-4).join('\n')
+  if (agent === 'claude') {
+    const m = /(bypass permissions|accept edits|plan mode|auto mode|don't ask) on/i.exec(tail)
+    return m ? modeWord(m[1]!.replace(/ (mode|permissions)$/i, '')) : /\? for shortcuts/.test(tail) ? 'default' : undefined
+  }
+  if (agent === 'devin') {
+    const m = /·\s*(bypass|accept[- ]edits|plan|auto|default)\b/i.exec(tail)
+    return m ? modeWord(m[1]!) : undefined
+  }
+}
+
 /** A Claude model id as a short label: `claude-haiku-5-5` → `haiku 5.5`. */
 export const shortModel = (m: string) => m.replace(/^claude-/, '').replace(/\[.*\]$/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2')
 

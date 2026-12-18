@@ -27,6 +27,9 @@ import {
   isStale,
   jobsOnScreen,
   oneShotAt,
+  modeOfArgs,
+  modeOnScreen,
+  modeWord,
   isAgentCli,
   shapeOf,
   plansOf,
@@ -136,6 +139,8 @@ const asks = new Map<string, { id: string; shown: boolean }>()
 const misses = new Map<string, number>()
 // Footer reads that found no model, per member: after five the model stays unknown.
 const tries = new Map<string, number>()
+// The process each member's launch mode was read from (member id → pid): read again only when the pane runs another.
+const launched = new Map<string, number>()
 // The lead's Bash calls that hand work to herdr agents, by tool_use_id: handed out once the call may run (`tool.run`).
 type Handoff = { calls: HerdrCall[]; vars: HerdrCall[]; cmd: string; self?: string; seen: Set<string>; background: boolean; handed?: boolean; waitOn?: string }
 const planned = new Map<string, Handoff>()
@@ -275,6 +280,10 @@ const pushStatus = async ($: EngineInterface) => {
   const members = (await read($, membersAtom)).filter(m => m.kind !== 'job')
   const lead = await read($, leadAtom)
   drawn = (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && p.isShown && p.isPlaced)
+  // The lead's own permission mode: the engine keeps it, as settings spell it.
+  const engineMode = (await $.state.get({ plugin: 'engine', key: 'mode' }).catch(() => undefined))?.value
+  const leadMode = typeof engineMode === 'string' ? modeWord(engineMode) : undefined
+  if (leadMode !== lead.mode) await update($, leadAtom, l => ({ ...l, mode: leadMode }))
   const c = (s: MemberState) => members.filter(m => m.state === s).length
   // Only while someone is at work or an answer waits: a roster of finished members says nothing.
   const text =
@@ -452,6 +461,22 @@ const start = async ($: EngineInterface, use: string, late: boolean) => {
   if (p.waitOn) await update($, leadAtom, l => ({ ...l, waitingOn: p.waitOn }))
 }
 
+/**
+ * The permission mode a herdr agent was started in, from its own process's argv. Only the agent's process is read (its MCP servers'
+ * arguments can carry tokens), and only the mode is kept, never the argv.
+ */
+const launchMode = async ($: EngineInterface, a: HerdrAgent): Promise<{ pid?: number; mode?: string }> => {
+  const r = await $.process.run(['herdr', 'pane', 'process-info', '--pane', a.pane_id]).catch(() => undefined)
+  if (r?.exitCode !== 0) return {}
+  try {
+    const procs = (JSON.parse(r.stdout) as { result: { process_info: { foreground_processes: { argv: string[]; pid: number }[] } } }).result.process_info.foreground_processes
+    const own = procs.find(p => (p.argv[0] ?? '').replace(/^.*\//, '').startsWith(a.agent))
+    return own ? { pid: own.pid, mode: modeOfArgs(a.agent, own.argv.slice(1)) } : {}
+  } catch {
+    return {}
+  }
+}
+
 const herdrAgents = async ($: EngineInterface): Promise<HerdrAgent[] | undefined> => {
   const r = await $.process.run(['herdr', 'agent', 'list']).catch(() => undefined)
   if (!r || r.exitCode !== 0) return
@@ -488,20 +513,29 @@ const pollHerdr = async ($: EngineInterface) => {
   const footers = polls++ % 5 === 0
   const models = new Map<string, string>()
   const jobs = new Map<string, string | undefined>()
+  const modes = new Map<string, string>()
   for (const m of await read($, membersAtom)) {
     const a = m.kind === 'herdr' && live(m) ? agentOf(m) : undefined
     if (!a) continue
+    if (!launched.has(m.id)) {
+      const mode = await launchMode($, a)
+      if (mode.pid) launched.set(m.id, mode.pid)
+      if (mode.mode) modes.set(m.id, mode.mode)
+    }
     const guess = m.model === undefined && (tries.get(m.id) ?? 0) < 5
     // A Claude member going quiet is read at once: work it left in the background keeps it at work.
     const settling = m.state === 'working' && (a.agent_status === 'idle' || a.agent_status === 'done')
-    const watch = a.agent === 'claude' && (footers || settling)
+    // Claude Code and Devin say their mode in their footer, and a person can change it as they run.
+    const watch = (a.agent === 'claude' || a.agent === 'devin') && (footers || settling)
     if (!guess && !watch) continue
     const screen = await $.process.run(['herdr', 'agent', 'read', a.pane_id, '--source', 'visible']).catch(() => undefined)
     if (screen?.exitCode !== 0) continue
     const model = guess ? modelOnScreen(screen.stdout) : undefined
     if (model) models.set(m.id, model)
     else if (guess) tries.set(m.id, (tries.get(m.id) ?? 0) + 1)
-    if (watch) jobs.set(m.id, jobsOnScreen(screen.stdout))
+    if (watch && a.agent === 'claude') jobs.set(m.id, jobsOnScreen(screen.stdout))
+    const shown = watch ? modeOnScreen(a.agent, screen.stdout) : undefined
+    if (shown) modes.set(m.id, shown)
   }
   const now = await $.clock.now()
   await mutate($, list => {
@@ -522,8 +556,9 @@ const pollHerdr = async ($: EngineInterface) => {
       // Its answer in, the work it owed this lead is settled.
       const owed = state === 'working' || state === 'blocked' ? m.owed : false
       const sid = a?.agent_session?.value ?? m.sid
-      if (state === m.state && name === m.name && engine === m.engine && pane === m.pane && model === m.model && owed === m.owed && bg === m.jobs && sid === m.sid) return m
-      return { ...m, state, name, engine, model, owed, jobs: bg, sid, ...(pane ? { pane } : {}), ...(m.state === 'working' && state === 'reply' ? surge('in', now) : {}) }
+      const mode = modes.get(m.id) ?? m.mode
+      if (state === m.state && name === m.name && engine === m.engine && pane === m.pane && model === m.model && owed === m.owed && bg === m.jobs && sid === m.sid && mode === m.mode) return m
+      return { ...m, state, name, engine, model, owed, jobs: bg, sid, mode, ...(pane ? { pane } : {}), ...(m.state === 'working' && state === 'reply' ? surge('in', now) : {}) }
     })
     // A member that ended takes the subagents it still ran with it.
     const ended = new Set(next.filter(m => m.kind === 'herdr' && !live(m)).map(m => m.id))
@@ -1016,11 +1051,12 @@ export const register: Register = on => {
       ])
 
     // ── Dashboard ──
+    const leadMode = lead.mode ? ` · ${lead.mode.toUpperCase()}` : ''
     const leadChip = waiting
-      ? { text: ` ◆ LEAD · WAITING ON ${waiting.name.toUpperCase()} `, bg: GOLD }
+      ? { text: ` ◆ LEAD · WAITING ON ${waiting.name.toUpperCase()}${leadMode} `, bg: GOLD }
       : lead.busy
-        ? { text: ' ◆ LEAD · WORKING ', bg: BUTTER }
-        : { text: ' ◆ LEAD · IDLE ', bg: ASH }
+        ? { text: ` ◆ LEAD · WORKING${leadMode} `, bg: BUTTER }
+        : { text: ` ◆ LEAD · IDLE${leadMode} `, bg: ASH }
     const first = members.reduce((t, m) => Math.min(t, m.addedAt), now)
     const tiles: { label: string; value: string; color: string; on: boolean }[] = [
       { label: 'TEAM', value: String(n), color: SPARK, on: n > 0 },
@@ -1126,12 +1162,14 @@ export const register: Register = on => {
         // What it is and what it thinks with; on the right, its clock and spend.
         const label = KIND_LABEL[m.kind]
         const mx = metrics(m)
-        const room = Math.max(8, W - L - 28 - label.length - RAIL - (mx ? cells(mx) + 2 : 0))
+        const mode = m.mode ? ` · ${m.mode}` : ''
+        const room = Math.max(8, W - L - 28 - label.length - RAIL - (mx ? cells(mx) + 2 : 0) - cells(mode))
         diagram.push([
           ...head,
           ...under,
           { t: label, c: color },
           { t: ` · ${oneLine(about(m) || '—', room)}`, d: true },
+          ...(mode ? [{ t: mode, c: m.mode === 'bypass' ? CORAL : ASH }] : []),
           ...(mx ? [{ t: `  ${mx}`, c: ASH }] : []),
         ])
       } else {
@@ -1164,6 +1202,7 @@ export const register: Register = on => {
       const label = (t: string) => ({ t: t.padEnd(9), d: true })
       focus.push([label('state'), { t: ` ${BADGE[m.state]} `, c: INK, bg: COLOR[m.state], b: true }, { t: `  for ${dur(now - (m.stateAt ?? m.addedAt))}`, d: true }])
       focus.push([label('agent'), { t: [KIND_LABEL[m.kind], about(m)].filter(Boolean).join(' · ') }])
+      if (m.mode) focus.push([label('mode'), { t: m.mode, c: m.mode === 'bypass' ? CORAL : undefined }])
       if (m.jobs) focus.push([label('bg work'), { t: m.jobs, c: BUTTER }])
       wrapCells(m.role || '—', W - 10).forEach((t, i) => focus.push([label(i ? '' : 'task'), { t }]))
       focus.push([label('spend'), { t: metrics(m) || '—' }])

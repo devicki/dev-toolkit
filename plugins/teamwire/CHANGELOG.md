@@ -1,5 +1,14 @@
 # teamwire 플러그인 변경 이력
 
+## 0.1.24
+- 팀원의 권한 모드 표시: herdr 팀원 정보 줄 끝에 실행 권한을 한 단어로 보여 줌
+  - CLI마다 다른 "모두 허용" 모드는 `bypass`(산호색)로 통일: Claude `--dangerously-skip-permissions`, Codex `--dangerously-bypass-approvals-and-sandbox`/`--yolo`/`-a never -s danger-full-access`, Grok `--always-approve`, Devin `--permission-mode bypass`, Gemini `--yolo`
+  - 나머지는 `accept edits`, `plan`, `auto`, `default`, Codex `--full-auto`는 `auto`
+  - 출처는 herdr `pane process-info`의 실행 옵션. 에이전트 자신의 프로세스만 팀원당 한 번 읽고 모드만 남기며, MCP 서버 인자(토큰이 있을 수 있음)는 읽지 않음
+  - Claude Code·Devin은 실행 중 모드가 바뀔 수 있어 화면 하단(`bypass permissions on`, `· bypass`)을 우선
+  - FOCUS에도 표시
+- 팀장 자신의 모드를 상단 칩에 표시(`◆ LEAD · IDLE · BYPASS`), 엔진 상태 `engine.mode`에서 읽음
+
 ## 0.1.23
 신뢰성 개선(Fable 5.2 리뷰 반영):
 - NEEDS YOU가 믿을 만해짐
