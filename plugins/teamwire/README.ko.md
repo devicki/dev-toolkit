@@ -18,8 +18,8 @@
 - **FOCUS**: 팀원 이름(또는 번호 `1`~`9`)을 누르면 맡은 일 전체, 모델, 시간, 사용량, 최근 메시지를 펼칩니다. 다시 누르면 닫힙니다.
 - **ACTIVITY**: 합류, 작업 시작, `finished in 34s · reply ready`, `done`, `failed`, `needs you`, `answer read by lead`, 마지막 팀원이 끝나면 `team stood down · 4 members · 3m 20s`.
 - **COMMS**: 최근 지시·메시지. `보낸 쪽 → 받는 쪽`, 첫 줄, 경과 시간.
-- **알림**: 팀원이 승인이나 답을 기다리면 토스트와 데스크톱 알림(설정한 알림 채널), 답이 준비되거나 실패했을 때, 팀 작업이 끝났을 때 토스트.
-- **상태줄**: 패널을 닫았거나 그려지지 않을 때 프롬프트 아래 한 줄로 요약합니다. `◆ team 2 working · 1 reply · ctx 38% · /teamwire`
+- **알림**: 사람의 답이 필요한 팀원이 있는 동안 알림 바에 누구인지 한 줄로 남고(`▲ reviewer needs you`), 데스크톱 알림이 설정한 채널로 갑니다. 다른 토스트가 이 줄을 밀어내지 않습니다. 사람이 답해야 하는 도구 호출이 1.5초 넘게 열려 있을 때만 세므로, auto 모드 분류기가 바로 처리하는 요청에는 뜨지 않습니다. 답이 준비됐을 때(패널이 보이거나 팀장이 그 팀원을 기다리는 중이면 생략), 실패했을 때, 팀 작업이 끝났을 때 토스트가 뜹니다. 작업 종료 알림은 그 사이에 일한 팀원만 세고, 팀장이 기다린 에이전트 하나뿐이면 띄우지 않습니다.
+- **상태줄**: 패널을 닫았거나 그려지지 않을 때, 일하는 팀원이나 기다리는 답이 있는 동안 프롬프트 아래 한 줄로 요약합니다. `◆ team 2 working · 1 reply · ctx 38% · /teamwire`
 - **백그라운드 작업**: 팀장이 백그라운드로 돌리는 셸과 모니터가 팀장에게서 따로 선을 받아 `background · shell` / `background · monitor`로 붙습니다. 이름은 무엇을 위한 작업인지(description), 맡은 일은 실행한 명령이고, 끝나면 `DONE`(실패로 끝나면 `FAILED`)이 됩니다. 이것만으로는 패널을 열거나 알림을 띄우지 않습니다. herdr의 Claude 팀원은 자기 백그라운드 작업을 맡은 일 줄 끝에 보여 줍니다(`bg 1 shell, 1 monitor`).
 - **피드백**: 팀장에게 "teamwire 피드백 남겨줘: …"라고 하거나 `/teamwire:feedback`을 실행하면, 에이전트가 teamwire가 본 것(도구 `feedback_evidence`: 팀원, ACTIVITY, 팀장이 herdr를 부른 최근 명령 20개와 각 명령에서 읽은 것)을 읽고 [devicki/dev-toolkit](https://github.com/devicki/dev-toolkit/issues?q=label%3Ateamwire-feedback)에 `teamwire-feedback` 라벨로 GitHub 이슈를 씁니다. 이슈에는 teamwire를 고치는 데 필요한 것만 들어갑니다. 버전, 증상, 이름·경로·작업 내용을 모두 자리표시자로 바꾼 명령 형태이고, 어떤 프로젝트나 회사 일인지는 적지 않습니다. 초안을 읽고 승인해야 올라가며, 이 저장소는 공개입니다.
 - **SCHEDULED**: 팀의 예약 작업을 실행 시각이 가까운 순으로 한 목록에 보여 줍니다. 팀장 자신의 cron, `/loop`, wakeup과 herdr 팀원 각자의 예약이 `주인 · every 5 minutes · next 14:30 · 프롬프트` 형태로 나옵니다(한 번만 도는 것은 `once · next 14:45`). 각 세션의 teamwire가 자기 예약을 플러그인 저장소(사용자의 세션들이 함께 쓰는 파일)의 보드에 올리고, 팀장은 herdr가 알려 주는 팀원 pane의 세션 id로 그 보드를 찾습니다. 예약이 실행되면 ACTIVITY에 남습니다. 팀원도 teamwire를 쓰고 있어야 여기에 나옵니다.

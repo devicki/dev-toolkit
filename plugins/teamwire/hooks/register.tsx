@@ -27,6 +27,8 @@ import {
   isStale,
   jobsOnScreen,
   oneShotAt,
+  isAgentCli,
+  shapeOf,
   plansOf,
   KIND_LABEL,
   LEAD,
@@ -120,6 +122,26 @@ let dismissed = false
 let wasFlowing = false
 // herdr polls so far: every fifth reads the Claude members' footers.
 let polls = 0
+// Whether the pane is drawn on a surface now (pushStatus reads it each poll): the animation and reply toasts go by it.
+let drawn = true
+// A poll still running: the next tick passes rather than piling up behind a slow herdr.
+let polling = false
+// The members that worked in this burst, for the stand-down's count.
+const burst = new Set<string>()
+// The NEEDS YOU line on the notification bar, while any member is blocked.
+let needsLine = ''
+// An agent's tool calls put to the person, by tool_use_id; `shown` once one has stood ASK_MS.
+const asks = new Map<string, { id: string; shown: boolean }>()
+// Polls in a row a member was missing from its list: one miss is a hiccup, two is gone.
+const misses = new Map<string, number>()
+// Footer reads that found no model, per member: after five the model stays unknown.
+const tries = new Map<string, number>()
+// The lead's Bash calls that hand work to herdr agents, by tool_use_id: handed out once the call may run (`tool.run`).
+type Handoff = { calls: HerdrCall[]; vars: HerdrCall[]; cmd: string; self?: string; seen: Set<string>; background: boolean; handed?: boolean; waitOn?: string }
+const planned = new Map<string, Handoff>()
+// An ask an auto-mode classifier settles is gone before this; one a person must answer stays.
+const ASK_MS = 1500
+
 // Poll ticks so far: every fifth reads the boards of scheduled prompts.
 let ticks = 0
 // When the team last went from idle to busy, for the stand-down summary.
@@ -145,34 +167,45 @@ const mutate = async ($: EngineInterface, fn: (list: Member[]) => Member[]) => {
     return after
   })
   const name = (id: string) => after.find(m => m.id === id)?.name ?? id
+  const lead = await read($, leadAtom)
+  if (busyBefore === 0 && busyAfter > 0) {
+    burstAt = now
+    burst.clear()
+  }
+  for (const m of after) if (m.kind !== 'job' && (m.state === 'working' || m.state === 'blocked')) burst.add(m.id)
   // The moments a person should not miss reach them even with the pane closed; the lead's own background work raises none.
   for (const b of beats) {
     if (after.find(m => m.id === b.who)?.kind === 'job') continue
-    if (b.kind === 'block') {
-      $.ui.toast(`▲ ${name(b.who)} needs you`, { timeoutMs: 20_000 })
-      void $.ui.notify(`${name(b.who)} needs you: an approval or question is open`, { title: 'teamwire' }).catch(() => undefined)
-    } else if (b.kind === 'reply') $.ui.toast(`◉ ${name(b.who)}: reply ready`, { timeoutMs: 10_000 })
+    if (b.kind === 'block') void $.ui.notify(`${name(b.who)} needs you: an approval or question is open`, { title: 'teamwire' }).catch(() => undefined)
+    // An answer the lead waits on, or one drawn on screen, needs no toast.
+    else if (b.kind === 'reply' && lead.waitingOn !== b.who && !drawn) $.ui.toast(`◉ ${name(b.who)}: reply ready`, { timeoutMs: 10_000 })
     else if (b.kind === 'fail') $.ui.toast(`× ${name(b.who)} failed`, { timeoutMs: 10_000 })
   }
-  if (busyBefore === 0 && busyAfter > 0) burstAt = now
+  // NEEDS YOU holds one line on the bar while anyone is blocked: no toast after it can push it away.
+  const blocked = after.filter(m => m.state === 'blocked').map(m => m.name)
+  const line = blocked.length ? `▲ ${blocked.join(', ')} need${blocked.length === 1 ? 's' : ''} you` : ''
+  if (line !== needsLine) {
+    needsLine = line
+    $.ui.toast(line, { place: 'bar', key: 'needs-you', timeoutMs: 60_000 })
+  }
   if (busyBefore > 0 && busyAfter === 0) {
-    const team = after.filter(m => m.kind !== 'job')
+    // Those that worked in this burst; after a reload, every member.
+    const team = burst.size ? after.filter(m => burst.has(m.id)) : after.filter(m => m.kind !== 'job')
     const failed = team.filter(m => m.state === 'failed').length
     // After a reload the burst start is gone; the earliest work clock still knows it.
     const start = burstAt ?? Math.min(now, ...after.map(m => m.since ?? now))
-    const text = `team stood down · ${team.length} members · ${dur(now - start)}${failed ? ` · ${failed} failed` : ''}`
-    $.ui.toast(`◆ ${text}`, { timeoutMs: 10_000 })
+    const text = `team stood down · ${team.length} ${team.length === 1 ? 'member' : 'members'} · ${dur(now - start)}${failed ? ` · ${failed} failed` : ''}`
+    // One member the lead waited on: the lead has its answer already.
+    if (!(team.length === 1 && lead.waitingOn === team[0]!.id)) $.ui.toast(`◆ ${text}`, { timeoutMs: 10_000 })
     beats.push({ at: now, who: LEAD, kind: failed ? 'fail' : 'done', text })
+    burst.clear()
   }
   if (beats.length) await update($, beatsAtom, list => [...list, ...beats].slice(-40))
 }
 
 const EVIDENCE = 'feedback_evidence'
 
-/**
- * What teamwire saw this session, for the agent writing a feedback report (the `teamwire:feedback` skill).
- * Raw and private: it names the team's tasks and the lead's commands, so the report keeps only their shapes.
- */
+/** What teamwire saw this session, for the agent writing a feedback report (the `teamwire:feedback` skill): shapes, never names or words. */
 const evidence = async ($: EngineInterface) => {
   const at = new Date(await $.clock.now()).toISOString()
   const version = await $.fs
@@ -180,35 +213,52 @@ const evidence = async ($: EngineInterface) => {
     .then(t => (JSON.parse(String(t)) as { version?: string }).version)
     .catch(() => undefined)
   const members = await read($, membersAtom)
-  const name = (id: string) => (id === LEAD ? 'lead' : (members.find(m => m.id === id)?.name ?? id))
+  // Masked before the model reads it: members and panes by number, the same all through; an agent type of the person's own, a
+  // shell variable, a path, a number and the words of a task go to placeholders, and the shell's syntax and herdr's verbs stay.
+  const tags = new Map<string, string>()
+  members.forEach((m, i) => {
+    if (m.pane) tags.set(m.pane, `PANE${i + 1}`)
+    for (const k of [m.name, m.id, m.id.replace(/^\w+:/, '')]) tags.set(k, `MEMBER${i + 1}`)
+  })
+  const order = [...tags.entries()].sort((a, b) => b[0].length - a[0].length)
+  const tag = (t: string) => order.reduce((acc, [k, v]) => acc.split(k).join(v), t)
+  const vars = new Map<string, string>()
+  const shape = (t: string) => shapeOf(tag(t), vars)
+  const show = (t: string) => t.replace(/MEMBER(\d+)/g, '<member-$1>').replace(/PANE(\d+)/g, '<pane-$1>')
+  const engine = (e: string) => (!e || isAgentCli(e) || /^(Explore|Plan|general|fork|claude-code-guide|statusline-setup|shell|monitor|workflow|grok)$/.test(e) ? e : '<agent-type>')
   const time = (t: number) => new Date(t).toISOString().slice(11, 19)
-  const cell = (t: string) => oneLine(t, 160).replace(/\|/g, '\\|')
-  // Other panes' directories say nothing about teamwire: left out.
-  const agents = (await herdrAgents($))?.map(a => ({ pane: a.pane_id, name: a.name, agent: a.agent, status: a.agent_status }))
+  const beat = (b: Beat) => {
+    const fired = /^scheduled prompt fired: /.exec(b.text)
+    return show(fired ? `${fired[0]}${shape(b.text.slice(fired[0].length))}` : tag(b.text).replace(/ · (?!working)([^\s·,]+)(?=,| ·|$)/g, (m, e: string) => ` · ${engine(e)}`))
+  }
+  const agents = (await herdrAgents($))?.map(a => {
+    const k = members.findIndex(m => m.pane === a.pane_id || m.id === `herdr:${a.pane_id}` || (a.name !== undefined && m.id === `herdr:${a.name}`))
+    return { pane: k >= 0 ? `<pane-${k + 1}>` : '<pane>', ...(a.name ? { name: k >= 0 ? `<member-${k + 1}>` : '<agent>' } : {}), agent: a.agent, status: a.agent_status }
+  })
   const claude = await $.session
     .version()
     .then(v => v.version)
     .catch(() => undefined)
-  return [
-    '# What teamwire saw (raw evidence: private, never paste it; the report keeps only shapes, per the teamwire:feedback skill)',
+  const md = [
+    '# What teamwire saw (masked: <member-n>, <pane-n>, $Vn, <path>, <n>, <words>, <agent-type>; keep it so, per the teamwire:feedback skill)',
     '',
-    `- when: ${at}`,
+    `- when: ${at.slice(0, 10)}`,
     `- teamwire: ${version ?? '?'}`,
     `- Claude Code: ${claude ?? '?'}`,
     '',
     '## Team',
     '',
-    '| name | kind | engine | state | pane | bg | role |',
+    '| member | kind | engine | state | pane | bg | role (shape) |',
     '|---|---|---|---|---|---|---|',
-    ...members.map(m => `| ${cell(m.name)} | ${m.kind} | ${m.engine} | ${m.state} | ${m.pane ?? ''} | ${m.jobs ?? ''} | ${cell(m.role)} |`),
+    ...members.map((m, i) => `| <member-${i + 1}> | ${m.kind} | ${engine(m.engine)} | ${m.state} | ${m.pane ? `<pane-${i + 1}>` : ''} | ${m.jobs ?? ''} | ${show(shape(oneLine(m.role, 160))).replace(/\|/g, '\\|')} |`),
     '',
     '## Activity',
     '',
-    ...(await read($, beatsAtom)).map(b => `- ${time(b.at)} ${name(b.who)}: ${b.text}`),
+    ...(await read($, beatsAtom)).map(b => `- ${time(b.at)} ${b.who === LEAD ? 'lead' : show(tags.get(b.who) ?? '<member>')}: ${beat(b)}`),
     '',
-    "## The lead's herdr commands, and what teamwire read from each",
+    "## The lead's herdr commands (shapes), and what teamwire read from each",
     '',
-    ...(await read($, cmdsAtom)).flatMap(c => [`- ${time(c.at)} read: ${c.read}`, '', '````sh', c.cmd, '````', '']),
+    ...(await read($, cmdsAtom)).flatMap(c => [`- ${time(c.at)} read: ${c.read === 'nothing' ? 'nothing' : show(shape(c.read))}`, '', '````sh', show(shape(c.cmd)), '````', '']),
     '## herdr agent list',
     '',
     '```json',
@@ -216,18 +266,23 @@ const evidence = async ($: EngineInterface) => {
     '```',
     '',
   ].join('\n')
+  // Anything that still looks like a credential goes too.
+  return await $.session.redact(md).catch(() => md)
 }
 
 /** With the pane closed or not drawn, one status line keeps the team in sight. */
 const pushStatus = async ($: EngineInterface) => {
   const members = (await read($, membersAtom)).filter(m => m.kind !== 'job')
   const lead = await read($, leadAtom)
-  const drawn = (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && p.isShown && p.isPlaced)
+  drawn = (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && p.isShown && p.isPlaced)
   const c = (s: MemberState) => members.filter(m => m.state === s).length
+  // Only while someone is at work or an answer waits: a roster of finished members says nothing.
   const text =
-    members.length && !drawn
+    c('working') + c('blocked') + c('reply') > 0 && !drawn
       ? `◆ team ${c('working')} working · ${c('reply')} reply${c('blocked') ? ` · ${c('blocked')} needs you` : ''}${lead.ctx ? ` · ctx ${Math.round(lead.ctx.percent)}%` : ''} · /teamwire`
       : undefined
+  // A toast lasts a minute at most: the NEEDS YOU line is renewed while it stands.
+  if (needsLine) $.ui.toast(needsLine, { place: 'bar', key: 'needs-you', timeoutMs: 60_000 })
   if (text === lastStatus) return
   lastStatus = text
   $.ui.status(text)
@@ -320,16 +375,29 @@ const record = async ($: EngineInterface, agentId: string | undefined, model: st
   else await update($, leadAtom, l => ({ ...l, ...fields }))
 }
 
+const live = (m: Member) => m.state !== 'done' && m.state !== 'failed'
+// A subagent or teammate the engine lists; a workflow's agents it never does.
+const listedKind = (m: Member) => (m.kind === 'subagent' || m.kind === 'teammate') && !m.wf && !m.parent
+
 const pollAgents = async ($: EngineInterface) => {
-  if (!(await read($, membersAtom)).some(m => m.kind === 'subagent' || m.kind === 'teammate')) return
-  const listed = await $.agent.list().catch(() => [])
+  const members = await read($, membersAtom)
+  // Only while one is still at it: finished members need no list.
+  if (!members.some(m => listedKind(m) && live(m))) return
+  const listed = await $.agent.list().catch(() => undefined)
+  if (!listed) return
+  for (const m of members.filter(x => listedKind(x) && live(x)))
+    if (listed.some(x => x.id === m.id)) misses.delete(m.id)
+    else misses.set(m.id, (misses.get(m.id) ?? 0) + 1)
   const now = await $.clock.now()
   await mutate($, list =>
     list.map(m => {
-      const a = (m.kind === 'subagent' || m.kind === 'teammate') && listed.find(x => x.id === m.id)
-      if (!a) return m
-      // A call waiting on approval keeps the member at NEEDS YOU while the roster still says running.
-      const state = m.asking && fromAgent(a.status) === 'working' ? 'blocked' : fromAgent(a.status)
+      if (!listedKind(m)) return m
+      const a = listed.find(x => x.id === m.id)
+      // The engine drops an agent from its list seconds after it ends: gone twice in a row, it is done.
+      if (!a) return (misses.get(m.id) ?? 0) >= 2 && (m.state === 'working' || m.state === 'blocked') ? { ...m, state: 'done' as const, ...surge('in', now) } : m
+      // A call put to the person keeps the member at NEEDS YOU while the list still says running.
+      const asked = [...asks.values()].some(x => x.id === m.id && x.shown)
+      const state = asked && fromAgent(a.status) === 'working' ? 'blocked' : fromAgent(a.status)
       if (state === m.state) return m
       return { ...m, state, ...(m.state === 'working' && (state === 'done' || state === 'idle') ? surge('in', now) : {}) }
     }),
@@ -372,6 +440,18 @@ const handOut = async ($: EngineInterface, calls: HerdrCall[], background: boole
   return waitOn
 }
 
+/** A planned Bash call may run: its briefs may be read, its handoffs go out, and the agents it starts itself are watched for. */
+const start = async ($: EngineInterface, use: string, late: boolean) => {
+  const p = planned.get(use)
+  if (!p || p.handed) return
+  p.handed = true
+  approve(use)
+  // Agents the command starts itself join once herdr lists them (`pollHerdr`).
+  if (p.vars.length) pending.set(use, { cmd: p.cmd, calls: p.vars, self: p.self, seen: p.seen })
+  p.waitOn = await handOut($, p.calls, p.background || late, use)
+  if (p.waitOn) await update($, leadAtom, l => ({ ...l, waitingOn: p.waitOn }))
+}
+
 const herdrAgents = async ($: EngineInterface): Promise<HerdrAgent[] | undefined> => {
   const r = await $.process.run(['herdr', 'agent', 'list']).catch(() => undefined)
   if (!r || r.exitCode !== 0) return
@@ -383,7 +463,7 @@ const herdrAgents = async ($: EngineInterface): Promise<HerdrAgent[] | undefined
 }
 
 const pollHerdr = async ($: EngineInterface) => {
-  if (!pending.size && !(await read($, membersAtom)).some(m => m.kind === 'herdr')) return
+  if (!pending.size && !(await read($, membersAtom)).some(m => m.kind === 'herdr' && live(m))) return
   for (const [id, b] of briefs) {
     if (!b.ok) continue
     const m = (await read($, membersAtom)).find(x => x.id === id)
@@ -400,40 +480,55 @@ const pollHerdr = async ($: EngineInterface) => {
     if (calls.length) await handOut($, calls, true, use)
   }
   const agentOf = (m: Member) => agents.find(x => x.pane_id === (m.pane ?? m.id.slice('herdr:'.length)) || x.name === m.id.slice('herdr:'.length))
-  // A footer read per member whose model is not known yet, and every fifth poll each Claude member's, for its background work.
+  for (const m of await read($, membersAtom))
+    if (m.kind === 'herdr' && live(m) && m.pane !== undefined)
+      if (agentOf(m)) misses.delete(m.id)
+      else misses.set(m.id, (misses.get(m.id) ?? 0) + 1)
+  // A footer read per member whose model is not known yet (five tries), and every fifth poll each Claude member's, for its background work.
   const footers = polls++ % 5 === 0
   const models = new Map<string, string>()
   const jobs = new Map<string, string | undefined>()
   for (const m of await read($, membersAtom)) {
-    const a = m.kind === 'herdr' ? agentOf(m) : undefined
-    const watch = footers && a?.agent === 'claude'
-    if (!a || (m.model !== undefined && !watch)) continue
+    const a = m.kind === 'herdr' && live(m) ? agentOf(m) : undefined
+    if (!a) continue
+    const guess = m.model === undefined && (tries.get(m.id) ?? 0) < 5
+    // A Claude member going quiet is read at once: work it left in the background keeps it at work.
+    const settling = m.state === 'working' && (a.agent_status === 'idle' || a.agent_status === 'done')
+    const watch = a.agent === 'claude' && (footers || settling)
+    if (!guess && !watch) continue
     const screen = await $.process.run(['herdr', 'agent', 'read', a.pane_id, '--source', 'visible']).catch(() => undefined)
     if (screen?.exitCode !== 0) continue
-    const model = m.model === undefined ? modelOnScreen(screen.stdout) : undefined
+    const model = guess ? modelOnScreen(screen.stdout) : undefined
     if (model) models.set(m.id, model)
+    else if (guess) tries.set(m.id, (tries.get(m.id) ?? 0) + 1)
     if (watch) jobs.set(m.id, jobsOnScreen(screen.stdout))
   }
   const now = await $.clock.now()
-  await mutate($, list =>
-    list.map(m => {
+  await mutate($, list => {
+    const next = list.map(m => {
       if (m.kind !== 'herdr') return m
       const target = m.id.slice('herdr:'.length)
       const a = agentOf(m)
-      const state = fromHerdr(m, a?.agent_status, now)
+      // One poll that missed it is a hiccup; gone twice in a row, it is gone.
+      if (!a && m.pane !== undefined && live(m) && (misses.get(m.id) ?? 0) < 2) return m
+      const bg = !a ? undefined : jobs.has(m.id) ? jobs.get(m.id) : m.jobs
+      const said = fromHerdr(m, a?.agent_status, now)
+      // A Claude member idle on work it left in the background has not answered yet: that work wakes it.
+      const state = said === 'reply' && m.state === 'working' && /shell|monitor|workflow/.test(bg ?? '') ? 'working' : said
       const name = m.name === target && a ? (a.name ?? `${a.agent}·${a.pane_id.split(':')[1]}`) : m.name
       const engine = a?.agent ?? m.engine
       const pane = a?.pane_id ?? m.pane
       const model = models.get(m.id) ?? m.model
       // Its answer in, the work it owed this lead is settled.
       const owed = state === 'working' || state === 'blocked' ? m.owed : false
-      // Gone from herdr, its background work went with it.
-      const bg = !a ? undefined : jobs.has(m.id) ? jobs.get(m.id) : m.jobs
       const sid = a?.agent_session?.value ?? m.sid
       if (state === m.state && name === m.name && engine === m.engine && pane === m.pane && model === m.model && owed === m.owed && bg === m.jobs && sid === m.sid) return m
       return { ...m, state, name, engine, model, owed, jobs: bg, sid, ...(pane ? { pane } : {}), ...(m.state === 'working' && state === 'reply' ? surge('in', now) : {}) }
-    }),
-  )
+    })
+    // A member that ended takes the subagents it still ran with it.
+    const ended = new Set(next.filter(m => m.kind === 'herdr' && !live(m)).map(m => m.id))
+    return next.map(c => (c.parent && ended.has(c.parent) && (c.state === 'working' || c.state === 'blocked') ? { ...c, state: 'done' as const } : c))
+  })
   await pollGrokSubs($, agents)
 }
 
@@ -485,7 +580,7 @@ const pollGrokSubs = async ($: EngineInterface, agents: HerdrAgent[]) => {
 }
 
 const pollSessions = async ($: EngineInterface) => {
-  if (!(await read($, membersAtom)).some(m => m.kind === 'peer')) return
+  if (!(await read($, membersAtom)).some(m => m.kind === 'peer' && live(m))) return
   const dir = `${(await $.env.get('CLAUDE_CONFIG_DIR')) || `${await $.env.get('HOME')}/.claude`}/sessions`
   const entries = await $.fs.list(dir).catch(() => undefined)
   if (!entries) return
@@ -513,7 +608,8 @@ const pollSessions = async ($: EngineInterface) => {
 
 /** Advances the sparks while current flows, and draws one still frame once it stops. */
 const animate = async ($: EngineInterface) => {
-  if (dismissed) return
+  // Nothing on screen to move: no frames.
+  if (dismissed || !drawn) return
   const now = await $.clock.now()
   const members = await read($, membersAtom)
   // Current on a wire, or a busy name with light passing over it.
@@ -528,7 +624,7 @@ export const register: Register = on => {
     await $.tool.register({
       name: EVIDENCE,
       description:
-        "What teamwire saw in this session: its version, the team with each member's state and role, ACTIVITY, the lead's last 20 commands that name herdr or delegate.py with what teamwire read from each, and herdr's agent list. Evidence for a teamwire feedback report, written by the teamwire:feedback skill's rules: raw and private, never pasted into a report.",
+        "What teamwire saw in this session, masked (members, panes, paths, variables and task words as placeholders): its version, the team with each member's state and role shape, ACTIVITY, the lead's last 20 commands that name herdr or delegate.py with what teamwire read from each, and herdr's agent list. Evidence for a teamwire feedback report, written by the teamwire:feedback skill's rules.",
       isReadOnly: true,
       searchHint: 'teamwire feedback report evidence bug',
       whenToUse: 'Writing a teamwire feedback report (the teamwire:feedback skill)',
@@ -542,7 +638,13 @@ export const register: Register = on => {
       ...(u?.context.percent !== undefined ? { ctx: { percent: u.context.percent, tokens: u.context.tokens ?? 0, window: u.context.window } } : {}),
       ...(u?.cost ? { usd: u.cost.usd } : {}),
     }))
-    $.clock.every(POLL_MS, () => void Promise.all([pollAgents($), pollHerdr($), pollSessions($), pushStatus($), ticks++ % 5 === 0 ? pollPlans($) : undefined]).catch(() => undefined))
+    $.clock.every(POLL_MS, () => {
+      if (polling) return
+      polling = true
+      void Promise.all([pollAgents($), pollHerdr($), pollSessions($), pushStatus($), ticks++ % 5 === 0 ? pollPlans($) : undefined])
+        .catch(() => undefined)
+        .finally(() => (polling = false))
+    })
     $.clock.every(FRAME_MS, () => void animate($).catch(() => undefined))
     if ((await read($, membersAtom)).some(m => m.kind !== 'job')) await show($)
     return next(e)
@@ -594,6 +696,11 @@ export const register: Register = on => {
     const out = e.usage?.output_tokens ?? 0
     if (!id) await update($, leadAtom, l => ({ ...l, busy: false }))
     else if (out) await update($, membersAtom, list => list.map(m => (m.id === id ? { ...m, outTokens: (m.outTokens ?? 0) + out } : m)))
+    // A workflow's agent is in no list: its turn's end is its end.
+    if (id && (await read($, membersAtom)).some(m => m.id === id && m.wf && live(m))) {
+      const now = await $.clock.now()
+      await patch($, id, m => ({ ...m, state: e.reason === 'error' ? 'failed' : 'done', ...surge('in', now) }))
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -605,17 +712,28 @@ export const register: Register = on => {
     try {
       return await next(e)
     } finally {
-      if ((await read($, membersAtom)).some(m => m.id === id && m.asking))
-        await patch($, id, m => ({ ...m, asking: false, state: m.state === 'blocked' ? 'working' : m.state }))
+      // This call's question is settled; the member stays at NEEDS YOU while another of its calls is still put to the person.
+      if (asks.delete(e.tool_use_id) && ![...asks.values()].some(x => x.id === id) && (await read($, membersAtom)).some(m => m.id === id && m.state === 'blocked'))
+        await patch($, id, m => ({ ...m, state: 'working' }))
     }
   }).catch(($, e, next) => next(e))
 
-  // The engine putting an agent's tool call to the person: that member needs you until the call settles.
+  // An agent's tool call put to a person: that member needs you until the call settles. An ask nobody can answer, or one an
+  // auto-mode classifier settles at once, never shows.
   on('tool.check', async ($, e, next) => {
     const r = await next(e)
     const id = e.agentId
-    if (id && r.decision === 'ask' && (await read($, membersAtom)).some(m => m.id === id))
-      await patch($, id, m => ({ ...m, asking: true, state: m.state === 'working' ? 'blocked' : m.state }))
+    const use = e.tool_use_id
+    if (id && use && r.decision === 'ask' && e.approver === 'person' && (await read($, membersAtom)).some(m => m.id === id)) {
+      asks.set(use, { id, shown: false })
+      void (async () => {
+        await $.clock.sleep(ASK_MS)
+        const a = asks.get(use)
+        if (!a) return
+        a.shown = true
+        await patch($, id, m => ({ ...m, state: m.state === 'working' ? 'blocked' : m.state }))
+      })().catch(() => undefined)
+    }
     return r
   }).catch(($, e, next) => next(e))
 
@@ -634,6 +752,7 @@ export const register: Register = on => {
       state: 'working',
       toolUseId: e.tool_use_id,
       bg: e.background,
+      ...(e.workflow ? { wf: true } : {}),
       model: shortModel(r.model),
       ...surge('out', now),
     })
@@ -647,16 +766,19 @@ export const register: Register = on => {
   on('tool.call', { tool: 'Agent' }, async ($, e, next) => {
     if (e.agentId) return next(e)
     let ok = false
+    let moved = false
     try {
       const r = await next(e)
       ok = r.deny === undefined && r.isError !== true
+      // Sent to the background (nobody answered its prompt, or the person moved it): no answer yet.
+      moved = ok && (r.result as { status?: string } | undefined)?.status === 'async_launched'
       return r
     } finally {
       const now = await $.clock.now()
       const m = (await read($, membersAtom)).find(x => x.toolUseId === e.tool_use_id)
       // A teammate's or background agent's call returns once it has started; its work goes on.
       if (m && m.kind === 'subagent' && !m.bg) {
-        await patch($, m.id, x => ({ ...x, state: ok ? 'done' : 'failed', ...surge('in', now) }))
+        await patch($, m.id, x => (moved ? { ...x, bg: true } : { ...x, state: ok ? 'done' : 'failed', ...surge('in', now) }))
         await update($, leadAtom, l => (l.waitingOn === m.id ? { ...l, waitingOn: undefined } : l))
       }
     }
@@ -679,26 +801,38 @@ export const register: Register = on => {
       const got = [...calls, ...vars].map(c => `${c.verb} ${c.target}${c.text ? ` "${oneLine(c.text, 80)}"` : ''}`).join('; ') || 'nothing'
       await update($, cmdsAtom, list => [...list, { at, cmd: cmd.slice(0, 2000), read: got }].slice(-20))
     }
-    // Agents the command starts itself join once herdr lists them (`pollHerdr`).
-    if (vars.length) pending.set(e.tool_use_id, { cmd, calls: vars, self, seen: new Set((agents ?? []).map(a => a.pane_id)) })
     if (!calls.length && !vars.length) return next(e)
-    const waitOn = await handOut($, calls, !!e.run_in_background, e.tool_use_id)
-    if (waitOn) await update($, leadAtom, l => ({ ...l, waitingOn: waitOn }))
+    // Handed out once the call may run (`tool.run`): a denied command wires no member and reads no answer.
+    const plan: Handoff = { calls, vars, cmd, self, seen: new Set((agents ?? []).map(a => a.pane_id)), background: !!e.run_in_background }
+    planned.set(e.tool_use_id, plan)
     try {
       const r = await next(e)
-      // `tool.run` approves a call as it is let run; a refused one comes back as an error and approves nothing.
-      if (r.deny === undefined && r.isError !== true) approve(e.tool_use_id)
+      // A host that never raised `tool.run`: a call that ran is handed out now, holding nothing.
+      if (!plan.handed && r.deny === undefined && r.isError !== true) {
+        await start($, e.tool_use_id, true)
+        await pollHerdr($).catch(() => undefined)
+      }
       return r
     } finally {
-      if (waitOn) await update($, leadAtom, l => (l.waitingOn === waitOn ? { ...l, waitingOn: undefined } : l))
-      await pollHerdr($).catch(() => undefined)
       pending.delete(e.tool_use_id)
+      planned.delete(e.tool_use_id)
       allowed.delete(e.tool_use_id)
     }
   }).catch(($, e, next) => next(e))
 
-  // A command the person let run: the briefs it names may now be read.
-  on('tool.run', { tool: 'Bash' }, ($, e, next) => (approve(e.tool_use_id), next(e))).catch(($, e, next) => next(e))
+  // A command the person let run: its handoffs go out and the briefs it names may be read. The poll after it runs here too:
+  // this dispatch wrote the handoffs, and one dispatch reads the state as it stood when it began.
+  on('tool.run', { tool: 'Bash' }, async ($, e, next) => {
+    if (!planned.has(e.tool_use_id)) return next(e)
+    await start($, e.tool_use_id, false)
+    try {
+      return await next(e)
+    } finally {
+      const waitOn = planned.get(e.tool_use_id)?.waitOn
+      if (waitOn) await update($, leadAtom, l => (l.waitingOn === waitOn ? { ...l, waitingOn: undefined } : l))
+      await pollHerdr($).catch(() => undefined)
+    }
+  }).catch(($, e, next) => next(e))
 
   // The feedback evidence tool, served once the permission check let it run, and to the lead alone. A tool this mod registers is heard
   // by its exact name only, which the engine's generated list of tool names does not know until the mod has loaded: hence the cast.

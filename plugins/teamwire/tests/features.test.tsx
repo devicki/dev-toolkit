@@ -72,31 +72,49 @@ for (const surface of ['terminal', 'desktop'] as const) {
   })
 }
 
-test('an agent whose tool call waits on approval shows NEEDS YOU until the call settles', async ($, on) => {
+test('an agent whose tool call a person must answer shows NEEDS YOU until every such call settles; one nobody can be asked never does', async ($, on) => {
   let n = 0
   const toasts: string[] = []
   on('clock.now', () => ({ value: NOW + n++ * 100 }) as never)
   on('clock.every', () => ({ value: undefined }) as never)
+  on('clock.sleep', () => ({ value: undefined }) as never)
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', (_, e) => (toasts.push((e as { text: string }).text), { value: undefined }) as never)
   on('ui.notify', () => ({ value: { isSent: true, channel: 'terminal' } }) as never)
   on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: 'a1' }) as never)
   on('tool.check', () => ({ decision: 'ask' }) as never)
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+  // The NEEDS YOU check runs after its pause, beside the hook: let it.
+  const settle = () => new Promise(r => (globalThis as unknown as { setTimeout: (f: (v?: unknown) => void, ms: number) => void }).setTimeout(r, 10))
+  const draw = async () => {
+    const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+    const d = JSON.stringify(await ui.drawn())
+    await ui.unmount()
+    return d
+  }
 
   await $.agent.spawn({ prompt: 'list skills', description: 'lister', subagentType: 'general-purpose', background: true, tool_use_id: 't1' } as never)
-  await $.tool.check({ tool: 'Bash', input: { command: 'ls' }, agentId: 'a1' } as never)
-  const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
-  expect(JSON.stringify(await ui.drawn())).toContain('NEEDS YOU')
-  expect(toasts.some(t => t.includes('lister needs you'))).toBe(true)
-  await ui.unmount()
+  // No person can answer it (a headless host): no NEEDS YOU.
+  await $.tool.check({ tool: 'Bash', input: { command: 'ls' }, agentId: 'a1', tool_use_id: 'u0' } as never)
+  await settle()
+  expect(await draw()).not.toContain(' NEEDS YOU ')
 
-  await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never)
-  const again = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
-  const drawn = JSON.stringify(await again.drawn())
+  // Two calls put to the person at once.
+  await $.tool.check({ tool: 'Bash', input: { command: 'ls' }, agentId: 'a1', tool_use_id: 'u1', approver: 'person' } as never)
+  await $.tool.check({ tool: 'Bash', input: { command: 'pwd' }, agentId: 'a1', tool_use_id: 'u2', approver: 'person' } as never)
+  await settle()
+  expect(await draw()).toContain(' NEEDS YOU ')
+  expect(toasts.some(t => t.includes('lister needs you'))).toBe(true)
+
+  // One settles; the other is still open.
+  await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1', tool_use_id: 'u1' } as never)
+  expect(await draw()).toContain(' NEEDS YOU ')
+  await $.tool.call({ tool: 'Bash', command: 'pwd', agentId: 'a1', tool_use_id: 'u2' } as never)
+  const drawn = await draw()
   expect(drawn).toContain('WORKING')
   expect(drawn).toContain('resumed')
-  await again.unmount()
+  // The bar line goes once nobody is blocked.
+  expect(toasts.at(-1)).toBe('')
 })
 
 test("a herdr pane busy with another session's work leaves the member alone; key presses are no handoff", async ($, on) => {
@@ -486,12 +504,14 @@ test("the feedback evidence tool hands the agent what teamwire saw: the team, th
   const r = (await $.tool.call({ tool: 'mcp__teamwire__feedback_evidence' } as never)) as { result: string }
   expect(r.result).toContain('teamwire: 9.9.9')
   expect(r.result).toContain('Claude Code: 2.1.352')
-  expect(r.result).toContain('never paste it')
-  expect(r.result).toContain('| grok·p2 | herdr | grok | working |')
-  expect(r.result).toContain('read: prompt wN:p2 "Review the diff"')
+  // Masked before the model reads it: members and panes by number, task words and stray panes as placeholders.
+  expect(r.result).toContain('| <member-1> | herdr | grok | working | <pane-1> |  | <words> |')
+  expect(r.result).toContain('read: prompt <member-1> "<words>"')
+  expect(r.result).not.toContain('Review the diff')
+  expect(r.result).not.toContain('wN:p')
   // A command teamwire made nothing of: the usual sign of a missed handoff.
   expect(r.result).toContain('read: nothing')
-  expect(r.result).toContain('herdr pane run wN:p5 cy')
+  expect(r.result).toContain('herdr pane run <pane> <words>')
   expect(r.result).not.toContain('git status')
   // A subagent gets no evidence: the tool is the lead's.
   expect(((await $.tool.call({ tool: 'mcp__teamwire__feedback_evidence', agentId: 'a1' } as never)) as { result: string }).result).toBe('ok')
@@ -535,6 +555,10 @@ test('a brief named by a command the person denied is never opened; one the pers
 
   await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "$(cat /home/me/.ssh/notes)"` } as never)
   expect(opened).toEqual([])
+  // Nor does a denied handoff wire a member.
+  const before = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+  expect(flat((await before.drawn()) as Node)).not.toContain('grok·p2')
+  await before.unmount()
   deny = false
   await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "$(cat /work/brief.md)"` } as never)
   expect(opened).toEqual(['/work/brief.md'])
@@ -603,4 +627,26 @@ test("SCHEDULED lists the team's scheduled prompts in one place: the lead's own 
 
   await $.session.end({ reason: 'clear', sessionId: 's-lead', resume: {} } as never)
   expect(store.has('board:s-lead')).toBe(false)
+})
+
+test("a workflow's agent ends at its own turn's end; a foreground agent sent to the background is still at work", async ($, on) => {
+  let id = 0
+  on('clock.now', () => ({ value: NOW }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: ++id === 1 ? 'w1' : 'f1' }) as never)
+  on('turn.complete', (_, e) => ({ text: (e as { answer: string }).answer }) as never)
+  on('tool.call', () => ({ result: { status: 'async_launched', agentId: 'f1' }, text: 'ok' }) as never)
+
+  await $.agent.spawn({ prompt: 'step one', description: 'wf step', subagentType: 'general-purpose', background: true, workflow: { runId: 'wf_1', agentIndex: 1 } } as never)
+  await $.agent.spawn({ prompt: 'review it', description: 'reviewer', subagentType: 'general-purpose', background: false, tool_use_id: 'ag1' } as never)
+  await $.tool.call({ tool: 'Agent', prompt: 'review it', description: 'reviewer', tool_use_id: 'ag1' } as never)
+  await $.turn.complete({ agentId: 'w1', reason: 'answer', answer: 'done', text: 'done', durationMs: 5, isAborted: false, turnId: 't' } as never)
+
+  const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+  const rows = flat((await ui.drawn()) as Node)
+  expect(rows).toMatch(/wf step\s+DONE/)
+  expect(rows).toMatch(/reviewer\s+WORKING/)
+  await ui.unmount()
 })
