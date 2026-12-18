@@ -350,9 +350,15 @@ export function modelOnScreen(screen: string): string | undefined {
  * shortcut: reads the footer's words as they are today; a reworded footer shows nothing rather than something wrong.
  */
 export function jobsOnScreen(screen: string): string | undefined {
-  // Only the footer's own line, which offers `↓ to manage` while anything runs: a reply above may say "1 shell" too.
-  const tail = screen.split('\n').filter(l => l.trim()).slice(-4).filter(l => l.includes('to manage')).join('\n')
-  const counts = [...tail.matchAll(/(?<![\w-])(\d+) (shell|monitor|agent|workflow)s?\b/g)].map(m => `${m[1]} ${m[2]}${m[1] === '1' ? '' : 's'}`)
+  // Only the footer's own line (its mode, its hints): a reply above may say "1 shell" too. Mixed kinds (a shell beside a cron)
+  // read as one count, `2 background tasks`; a cron alone shows nothing, so that count always holds running work.
+  const tail = screen
+    .split('\n')
+    .filter(l => l.trim())
+    .slice(-4)
+    .filter(l => /to manage|⏵⏵|⏸|for shortcuts|esc to interrupt/.test(l))
+    .join('\n')
+  const counts = [...tail.matchAll(/(?<![\w-])(\d+) (shell|monitor|agent|workflow|background task)s?\b/g)].map(m => `${m[1]} ${m[2]}${m[1] === '1' ? '' : 's'}`)
   return counts.length ? counts.join(', ') : undefined
 }
 

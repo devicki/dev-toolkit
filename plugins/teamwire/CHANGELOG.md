@@ -1,5 +1,9 @@
 # teamwire 플러그인 변경 이력
 
+## 0.1.26
+- Claude 팀원이 백그라운드 셸과 예약(cron)을 함께 가지면 화면 하단이 `2 background tasks`로 묶어 표시하는데, 이를 못 읽어 백그라운드 작업 중인 팀원이 REPLY READY로 보이던 문제 수정(데모에서 발견). 이제 `N background tasks`도 백그라운드 작업으로 읽어 WORKING을 유지하고 `bg 2 background tasks`로 표시. 예약만 있을 때는 Claude가 아무것도 표시하지 않으므로, 이 문구가 보이면 실제로 도는 작업이 있다는 뜻
+- 화면 하단 줄을 찾는 기준을 넓힘: `↓ to manage` 안내가 없는 경우에도 모드 표시(`⏵⏵`, `⏸`)나 `for shortcuts`, `esc to interrupt`가 있는 줄이면 읽음
+
 ## 0.1.25
 화면 개편(Fable 5.2 리뷰 3·4위):
 - 팀원을 급한 순서로 배치: NEEDS YOU → WORKING → REPLY → IDLE. 숫자키 `1`~`9`도 그려진 순서를 따름
