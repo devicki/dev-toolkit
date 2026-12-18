@@ -40,6 +40,8 @@ export type Member = {
   now?: string
   /** When it last showed a sign of life (a tool call, a model request, new progress): a long silence reads `quiet`. */
   lastAt?: number
+  /** herdr: the permission question it waits on, as its screen shows it, while it is blocked. */
+  ask?: string
   /** herdr: the permission mode it runs in, one word (`bypass` for any CLI's skip-every-check mode), from its launch flags or footer. */
   mode?: string
   /** herdr: when the lead last prompted it; idle reports just after are stale. */

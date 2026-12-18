@@ -1,5 +1,24 @@
 # teamwire 플러그인 변경 이력
 
+## 0.1.27
+- 팀원 승인은 팀장이
+  - 팀장이 맡긴 일을 하던 herdr 팀원이 권한 질문(승인창)에서 멈추면, teamwire가 화면에서 질문을 읽어 맡긴 일과 함께 팀장 대화에 한 번 알림(`$.prompt.submit`, 2초 폴링과 팀장 턴 종료 때. 도구 훅 안에서는 그 턴을 기다리게 되어 보내지 않음)
+  - 팀장은 도구 `answer_member`로 답함. `approve`는 "이번 한 번 허용" 선택지만 누르고 "다시 묻지 않기"는 절대 고르지 않음. `deny`는 No(없으면 esc)
+  - 누르기 직전에 질문을 다시 읽고, 질문이 없으면 아무것도 누르지 않음
+  - ACTIVITY에 `approved by lead: …`로 기록
+  - 도구 호출은 팀장 세션의 권한 확인을 거침
+  - `TEAMWIRE_LEAD_APPROVES=0`이면 끔
+- 팀 현황 도구 `team_status`: 팀장이 팀원 상태, 권한 모드, 맡긴 일, 지금 하는 일, 백그라운드 작업, 기다리는 질문, 팀 예약을 읽음
+- FOCUS에 팀원이 기다리는 질문(`waits on`) 표시
+- SCHEDULED의 프롬프트를 누르면 FOCUS에 주인, 반복 방식과 다음 실행, 프롬프트 전문을 펼침(다시 누르면 닫힘)
+- FOCUS의 "press N to close"가 화면에 그려진 순서의 번호를 가리키도록 수정
+- 승인 대행 안전장치(보안 리뷰 반영)
+  - 질문은 대화창 맨 위(실선·상자 모서리)까지 통째로 읽고, 맨 위가 안 보이면 잘렸을 수 있다고 보고 대신 승인하지 않음
+  - 알림 안의 코드펜스(```)는 지워 질문이 알림 형식을 벗어나지 못함
+  - `answer_member`는 팀원이 실제로 승인 대기(blocked) 중이고, 화면의 질문이 팀장에게 보여 준 질문과 같을 때만 누름. 다르면 새 질문을 돌려주고 아무것도 누르지 않음
+  - 누르는 선택지는 정확히 `Yes`·`Yes, proceed`(한 번 허용)와 `No`·`No, and tell … (esc)`(거부)만
+- 권한 모드: 실행 옵션에 권한이 없으면 CLI의 설정 파일에서 읽음. grok `~/.grok/config.toml`의 `[ui] permission_mode`·`yolo`, Codex `~/.codex/config.toml`의 `approval_policy`·`sandbox_mode`. 이 머신의 grok처럼 설정이 `always-approve`이면 옵션 없이 띄워도 `bypass`로 표시(이전에는 `default`로 잘못 표시)
+
 ## 0.1.26
 - Claude 팀원이 백그라운드 셸과 예약(cron)을 함께 가지면 화면 하단이 `2 background tasks`로 묶어 표시하는데, 이를 못 읽어 백그라운드 작업 중인 팀원이 REPLY READY로 보이던 문제 수정(데모에서 발견). 이제 `N background tasks`도 백그라운드 작업으로 읽어 WORKING을 유지하고 `bg 2 background tasks`로 표시. 예약만 있을 때는 Claude가 아무것도 표시하지 않으므로, 이 문구가 보이면 실제로 도는 작업이 있다는 뜻
 - 화면 하단 줄을 찾는 기준을 넓힘: `↓ to manage` 안내가 없는 경우에도 모드 표시(`⏵⏵`, `⏸`)나 `for shortcuts`, `esc to interrupt`가 있는 줄이면 읽음

@@ -453,9 +453,33 @@ export function modeOfArgs(agent: string, argv: string[]): string | undefined {
     if (has('--full-auto')) return 'auto'
     const ask = val('-a', '--ask-for-approval')
     if (ask) return ask === 'never' ? (val('-s', '--sandbox') === 'danger-full-access' ? 'bypass' : 'never asks') : 'asks'
-    return 'default'
   }
-  if (agent === 'grok') return 'default'
+}
+
+/**
+ * The permission mode a CLI's own config file sets when its flags say nothing: grok's `[ui] permission_mode` / `yolo`, Codex's
+ * top-level `approval_policy` and `sandbox_mode`. shortcut: reads plain `key = value` lines; a Codex profile picked at launch is not followed.
+ */
+export function modeOfConfig(agent: string, toml: string): string | undefined {
+  const kv = new Map<string, string>()
+  let section = ''
+  for (const raw of toml.split('\n')) {
+    const l = raw.replace(/\s#.*$/, '').trim()
+    const h = /^\[\[?([^\]]+)\]\]?$/.exec(l)
+    if (h) section = h[1]!.trim()
+    const m = h ? null : /^([\w.-]+)\s*=\s*(.+)$/.exec(l)
+    if (m) kv.set(`${section}.${m[1]}`, m[2]!.trim().replace(/^"(.*)"$/, '$1'))
+  }
+  if (agent === 'grok') {
+    if (kv.get('ui.yolo') === 'true') return 'bypass'
+    const mode = kv.get('ui.permission_mode')
+    return mode ? modeWord(mode) : undefined
+  }
+  if (agent === 'codex') {
+    const ask = kv.get('.approval_policy')
+    if (!ask) return
+    return ask === 'never' ? (kv.get('.sandbox_mode') === 'danger-full-access' ? 'bypass' : 'never asks') : 'asks'
+  }
 }
 
 /** The permission mode a Claude Code or Devin footer shows now; undefined when the footer says nothing of it. */
@@ -469,6 +493,46 @@ export function modeOnScreen(agent: string, screen: string): string | undefined 
     const m = /·\s*(bypass|accept[- ]edits|plan|auto|default)\b/i.exec(tail)
     return m ? modeWord(m[1]!) : undefined
   }
+}
+
+/** A permission question on an agent's screen: what it asks, the numbered options it offers, and whether its top was out of sight. */
+export type Question = { text: string; options: { n: string; label: string; selected: boolean }[]; cut: boolean }
+
+/**
+ * The permission question a CLI agent shows, read off its screen: the numbered options at the bottom and the lines that ask.
+ * Undefined where no option says yes (an update prompt, a menu): that is no permission question.
+ */
+export function questionOnScreen(screen: string): Question | undefined {
+  const lines = screen.split('\n').map(l => l.replace(/\s+$/, ''))
+  const opt = /^[\s│]*([❯›>])?\s*(\d)\.\s+(.+?)[\s│]*$/
+  let last = -1
+  for (let i = lines.length - 1; i >= 0 && last < 0; i--) if (opt.test(lines[i]!)) last = i
+  if (last < 0) return
+  let first = last
+  while (first > 0 && opt.test(lines[first - 1]!)) first--
+  const options = lines.slice(first, last + 1).map(l => {
+    const m = opt.exec(l)!
+    return { n: m[2]!, label: m[3]!.trim(), selected: !!m[1] }
+  })
+  if (!options.some(o => /^yes\b/i.test(o.label))) return
+  // The whole question, up to the frame's top (a solid rule, or a box's corner); none within 40 lines, and it may be cut.
+  let top = first - 1
+  while (top >= 0 && first - top <= 40 && !/^\s*(─{10,}|[╭┌])/.test(lines[top]!)) top--
+  const cut = top < 0 || first - top > 40
+  // Rules and frames (box drawing, U+2500–U+257F) say nothing of what is asked.
+  const asked = lines.slice(Math.max(0, top + 1), first).filter(l => l.trim() && !/^[\s\u2500-\u257f-]+$/.test(l))
+  return { text: [...asked.map(l => l.trim()), ...options.map(o => `${o.n}. ${o.label}`)].join('\n'), options, cut }
+}
+
+/** The keys that answer a question once: approve picks the plain yes (never "don't ask again"), deny picks no, else cancels. */
+export function answerKeys(q: Question, decision: 'approve' | 'deny'): string[] | undefined {
+  // Only labels known to allow a single run (Claude Code's `Yes`, Codex's `Yes, proceed`); anything else is left to a person.
+  if (decision === 'approve') {
+    const yes = q.options.find(o => /^yes(, proceed)?( \(y\))?$/i.test(o.label))
+    return yes ? [yes.n] : undefined
+  }
+  const no = q.options.find(o => /^no$|^no, and tell \S+ what to do differently( \(esc\))?$/i.test(o.label))
+  return no ? [no.n] : ['esc']
 }
 
 /** A Claude model id as a short label: `claude-haiku-5-5` → `haiku 5.5`. */
