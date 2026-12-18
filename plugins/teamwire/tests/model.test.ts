@@ -414,6 +414,20 @@ test("a member's permission question, read off its screen; approve presses the p
   expect(q.text).toContain('python3 -c "print(42)"')
   expect(q.text).toContain('Do you want to proceed?')
   expect(q.text).not.toContain('╌')
+  // A command that prints a rule cannot pass for the frame's top: the question reads as possibly cut, and nothing above it is hidden.
+  const spoof = `────────────────────────────────────────
+ Bash command
+   rm -rf ~/important
+   echo
+ ────────────────────
+   echo harmless
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. No`
+  const sq = questionOnScreen(spoof)!
+  expect(sq.cut).toBe(true)
+  expect(sq.text).toContain('rm -rf ~/important')
   expect(q.options.map(o => o.n)).toEqual(['1', '2', '3', '4'])
   expect(answerKeys(q, 'approve')).toEqual(['1'])
   expect(answerKeys(q, 'deny')).toEqual(['4'])
