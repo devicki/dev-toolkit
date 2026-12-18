@@ -23,6 +23,7 @@
 - **背景工作**：領導在背景執行的 shell 與監看（monitor）會以專屬的線接在領導下，顯示為 `background · shell` / `background · monitor`。名稱是工作的用途（description），任務是執行的指令；結束後變成 `DONE`（以失敗結束則為 `FAILED`）。只有背景工作時不會開啟面板或發出通知。herdr 中的 Claude 成員會在任務列末端顯示自己的背景工作（`bg 1 shell, 1 monitor`）。
 - **意見回饋**：對領導說「送出 teamwire 意見回饋：…」或執行 `/teamwire:feedback`，代理會讀取 teamwire 看到的內容（工具 `feedback_evidence`：成員、ACTIVITY、領導最近 20 筆呼叫 herdr 的指令與 teamwire 從每筆讀到的內容），並在 [devicki/dev-toolkit](https://github.com/devicki/dev-toolkit/issues?q=label%3Ateamwire-feedback) 以 `teamwire-feedback` 標籤撰寫 GitHub issue。issue 只包含修正 teamwire 需要的資訊：版本、症狀，以及名稱、路徑、工作內容全部換成佔位符的指令形態，不寫是哪個專案或公司的工作。你讀過草稿並同意後才會發出；此儲存庫是公開的。
 - **SCHEDULED**：把團隊的排程提示依執行時間先後列在同一個清單：領導自己的 cron、`/loop`、wakeup，以及每位 herdr 成員的排程，格式為 `擁有者 · every 5 minutes · next 14:30 · 提示`（只執行一次的為 `once · next 14:45`）。每個工作階段的 teamwire 會把自己的排程放到外掛儲存區（使用者的各工作階段共用的檔案）的看板上，領導再依 herdr 回報的成員面板工作階段 ID 找到該看板。排程執行時會記在 ACTIVITY。成員也要使用 teamwire 才會出現在這裡。
+- **權限模式**：每位 herdr 成員的資訊列末端以一個詞顯示它以什麼權限執行。不論各 CLI 怎麼稱呼，略過所有檢查的模式一律顯示為 `bypass`（珊瑚色）：Claude `--dangerously-skip-permissions`、Codex `--dangerously-bypass-approvals-and-sandbox`／`--yolo`、Grok `--always-approve`、Devin／Gemini 的 bypass／yolo；其他為 `accept edits`、`plan`、`auto`、`default`。來源是代理的啟動參數（herdr 的 `pane process-info`，只讀代理自己的行程一次，只保留模式），Claude Code 與 Devin 的模式可能改變，所以也從畫面底部讀取。領導自己的模式顯示在上方標籤：`◆ LEAD · IDLE · BYPASS`。
 - **狀態**：`WORKING`、`REPLY READY`（已完成但尚未讀取）、`NEEDS YOU`（等待核准或問題回覆，包括子代理的工具呼叫正在等你核准）、`IDLE`、`DONE`、`FAILED`。
 
 每種成員有自己的線：

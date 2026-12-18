@@ -650,3 +650,37 @@ test("a workflow's agent ends at its own turn's end; a foreground agent sent to 
   expect(rows).toMatch(/reviewer\s+WORKING/)
   await ui.unmount()
 })
+
+test("each herdr member shows the permission mode it runs in: launch flags for any CLI, a Claude footer as it changes", async ($, on) => {
+  on('clock.now', () => ({ value: NOW }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  const list = JSON.stringify({ result: { agents: [{ agent: 'codex', agent_status: 'working', pane_id: 'wN:p2' }, { agent: 'claude', agent_status: 'working', pane_id: 'wN:p3' }] } })
+  const procs = (pane: string) =>
+    JSON.stringify({
+      result: {
+        process_info: {
+          foreground_processes:
+            pane === 'wN:p2'
+              ? [{ argv: ['/usr/lib/node_modules/@openai/codex/bin/codex', '--dangerously-bypass-approvals-and-sandbox'], pid: 11 }]
+              : [{ argv: ['claude', '--resume', 'x'], pid: 12 }, { argv: ['node', 'mcp-relay', '--bearer-token', 'SECRET'], pid: 13 }],
+        },
+      },
+    })
+  on('process.run', (_, e) => {
+    const argv = (e as { argv: string[] }).argv
+    if (argv[1] === 'pane' && argv[2] === 'process-info') return ok(procs(argv[4]!))
+    if (argv[2] === 'read') return ok(argv[3] === 'wN:p3' ? 'x\n  ⏵⏵ accept edits on · ← for agents' : '')
+    return ok(list)
+  })
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "Port it"; herdr agent prompt wN:p3 "Test it"` } as never)
+  const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+  const rows = flat((await ui.drawn()) as Node)
+  expect(rows).toMatch(/herdr · codex · bypass/)
+  expect(rows).toMatch(/herdr · claude · accept edits/)
+  expect(rows).not.toContain('SECRET')
+  await ui.unmount()
+})

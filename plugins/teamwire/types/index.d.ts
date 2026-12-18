@@ -36,6 +36,8 @@ export type Member = {
   pane?: string
   /** herdr: the session id herdr's integration reports for the agent in that pane (a Claude session's own id). */
   sid?: string
+  /** herdr: the permission mode it runs in, one word (`bypass` for any CLI's skip-every-check mode), from its launch flags or footer. */
+  mode?: string
   /** herdr: when the lead last prompted it; idle reports just after are stale. */
   sentAt?: number
   /** herdr: it holds work this lead handed it. A pane busy with someone else's work leaves the member as it was. */
@@ -92,6 +94,8 @@ export type Lead = {
   usd?: number
   /** The member the lead is blocked on: a foreground agent, or a herdr wait. */
   waitingOn?: string
+  /** The lead's own permission mode, one word, as members' are shown. */
+  mode?: string
 }
 
 declare module 'claude-code' {
