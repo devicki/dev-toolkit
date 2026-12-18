@@ -493,6 +493,8 @@ test("the feedback evidence tool hands the agent what teamwire saw: the team, th
   expect(r.result).toContain('read: nothing')
   expect(r.result).toContain('herdr pane run wN:p5 cy')
   expect(r.result).not.toContain('git status')
+  // A subagent gets no evidence: the tool is the lead's.
+  expect(((await $.tool.call({ tool: 'mcp__teamwire__feedback_evidence', agentId: 'a1' } as never)) as { result: string }).result).toBe('ok')
 })
 
 test('clear finished takes an unread answer too; work still running stays', async ($, on) => {
@@ -516,5 +518,27 @@ test('clear finished takes an unread answer too; work still running stays', asyn
   const drawn = flat((await ui.drawn()) as Node)
   expect(drawn).not.toContain('grok·p2')
   expect(drawn).toContain('codex·p3')
+  await ui.unmount()
+})
+
+test('a brief named by a command the person denied is never opened; one the person let run becomes the role', async ($, on) => {
+  const opened: string[] = []
+  let deny = true
+  on('clock.now', () => ({ value: NOW }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('fs.read', (_, e) => (opened.push((e as { path: string }).path), { value: 'Rotate the signing keys\nsecret detail' }) as never)
+  on('process.run', (_, e) => ok((e as { argv: string[] }).argv[2] === 'read' ? '' : herdr('working')))
+  on('tool.check', () => (deny ? { decision: 'deny', reason: 'not allowed' } : { decision: 'allow' }) as never)
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "$(cat /home/me/.ssh/notes)"` } as never)
+  expect(opened).toEqual([])
+  deny = false
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "$(cat /work/brief.md)"` } as never)
+  expect(opened).toEqual(['/work/brief.md'])
+  const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+  expect(flat((await ui.drawn()) as Node)).toContain('Rotate the signing keys')
   await ui.unmount()
 })

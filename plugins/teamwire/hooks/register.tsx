@@ -98,7 +98,14 @@ const WIRE: Record<Member['kind'], { live: string; idle: string }> = {
 type HerdrAgent = { agent: string; agent_status: string; pane_id: string; name?: string; cwd?: string; agent_session?: { value?: string } }
 
 // Briefs not on disk yet when their run was seen (the same command writes them): member id → path, read again each poll.
-const briefs = new Map<string, string>()
+// Opened only once the person let that command run: a file a denied command names is never read.
+const briefs = new Map<string, { path: string; use: string; ok: boolean }>()
+// Commands the person let run (they reached `tool.run`, or came back undenied), by tool_use_id, while they run.
+const allowed = new Set<string>()
+const approve = (use: string) => {
+  allowed.add(use)
+  for (const b of briefs.values()) if (b.use === use) b.ok = true
+}
 
 // Running commands whose variable targets named no agent herdr listed yet (the same command starts it): tool_use_id → what to match, and the panes listed before.
 const pending = new Map<string, { cmd: string; calls: HerdrCall[]; self?: string; seen: Set<string> }>()
@@ -171,7 +178,8 @@ const evidence = async ($: EngineInterface) => {
   const name = (id: string) => (id === LEAD ? 'lead' : (members.find(m => m.id === id)?.name ?? id))
   const time = (t: number) => new Date(t).toISOString().slice(11, 19)
   const cell = (t: string) => oneLine(t, 160).replace(/\|/g, '\\|')
-  const agents = (await herdrAgents($))?.map(a => ({ pane: a.pane_id, name: a.name, agent: a.agent, status: a.agent_status, cwd: a.cwd }))
+  // Other panes' directories say nothing about teamwire: left out.
+  const agents = (await herdrAgents($))?.map(a => ({ pane: a.pane_id, name: a.name, agent: a.agent, status: a.agent_status }))
   const claude = await $.session
     .version()
     .then(v => v.version)
@@ -286,16 +294,14 @@ const pollAgents = async ($: EngineInterface) => {
 }
 
 /** The lead hands work to herdr agents, presses their keys, reads or closes them; returns the member a foreground call holds the lead on. */
-const handOut = async ($: EngineInterface, calls: HerdrCall[], background: boolean) => {
+const handOut = async ($: EngineInterface, calls: HerdrCall[], background: boolean, use: string) => {
   let waitOn: string | undefined
   for (const c of calls) {
-    // A delegated grok's role is its brief's first line, when the file can be read.
-    const line = c.brief ? briefLine(await $.fs.read(c.brief).catch(() => undefined)) : undefined
-    if (line) c.text = line
     const now = await $.clock.now()
     const known = find(await read($, membersAtom), c.target)
     const id = known?.id ?? `herdr:${c.target}`
-    if (c.brief && !line) briefs.set(id, c.brief)
+    // A brief's first line becomes the role (`pollHerdr`), read once the command may run.
+    if (c.brief) briefs.set(id, { path: c.brief, use, ok: allowed.has(use) })
     if (c.verb === 'keys') {
       // A key press (an approval, Enter) is no handoff: a spark on the wire, nothing in COMMS.
       if (known) await patch($, id, m => ({ ...m, ...surge('out', now) }))
@@ -335,19 +341,20 @@ const herdrAgents = async ($: EngineInterface): Promise<HerdrAgent[] | undefined
 
 const pollHerdr = async ($: EngineInterface) => {
   if (!pending.size && !(await read($, membersAtom)).some(m => m.kind === 'herdr')) return
-  for (const [id, path] of briefs) {
+  for (const [id, b] of briefs) {
+    if (!b.ok) continue
     const m = (await read($, membersAtom)).find(x => x.id === id)
-    const line = m && m.state !== 'done' && m.state !== 'failed' ? briefLine(await $.fs.read(path).catch(() => undefined)) : undefined
+    const line = m && m.state !== 'done' && m.state !== 'failed' ? briefLine(await $.fs.read(b.path).catch(() => undefined)) : undefined
     if (line) await patch($, id, x => ({ ...x, role: oneLine(line, 400) }))
     if (line || !m || m.state === 'done' || m.state === 'failed') briefs.delete(id)
   }
   const agents = await herdrAgents($)
   if (!agents) return
-  for (const p of pending.values()) {
+  for (const [use, p] of pending) {
     const calls = expandCalls(p.cmd, p.calls, agents.filter(a => !p.seen.has(a.pane_id)), p.self)
     for (const c of calls) p.seen.add(c.target)
     // Started while the command ran, so the lead's wait on it is already over or out of reach: it holds nothing.
-    if (calls.length) await handOut($, calls, true)
+    if (calls.length) await handOut($, calls, true, use)
   }
   const agentOf = (m: Member) => agents.find(x => x.pane_id === (m.pane ?? m.id.slice('herdr:'.length)) || x.name === m.id.slice('herdr:'.length))
   // A footer read per member whose model is not known yet, and every fifth poll each Claude member's, for its background work.
@@ -541,9 +548,6 @@ export const register: Register = on => {
 
   // Each tool call an agent makes, counted on its row; one that waited on approval releases NEEDS YOU when it settles.
   on('tool.call', async ($, e, next) => {
-    // The feedback evidence tool, served before the permission check: it only reads what teamwire holds, and nothing leaves the session.
-    // Its name is this mod's own, so the engine's list of tool names does not know it.
-    if ((e.tool as string) === `mcp__teamwire__${EVIDENCE}`) return { result: await evidence($) }
     const id = e.agentId
     if (!id) return next(e)
     await update($, membersAtom, list => (list.some(m => m.id === id) ? list.map(m => (m.id === id ? { ...m, tools: (m.tools ?? 0) + 1 } : m)) : list))
@@ -627,16 +631,29 @@ export const register: Register = on => {
     // Agents the command starts itself join once herdr lists them (`pollHerdr`).
     if (vars.length) pending.set(e.tool_use_id, { cmd, calls: vars, self, seen: new Set((agents ?? []).map(a => a.pane_id)) })
     if (!calls.length && !vars.length) return next(e)
-    const waitOn = await handOut($, calls, !!e.run_in_background)
+    const waitOn = await handOut($, calls, !!e.run_in_background, e.tool_use_id)
     if (waitOn) await update($, leadAtom, l => ({ ...l, waitingOn: waitOn }))
     try {
-      return await next(e)
+      const r = await next(e)
+      // `tool.run` approves a call as it is let run; a refused one comes back as an error and approves nothing.
+      if (r.deny === undefined && r.isError !== true) approve(e.tool_use_id)
+      return r
     } finally {
       if (waitOn) await update($, leadAtom, l => (l.waitingOn === waitOn ? { ...l, waitingOn: undefined } : l))
       await pollHerdr($).catch(() => undefined)
       pending.delete(e.tool_use_id)
+      allowed.delete(e.tool_use_id)
     }
   }).catch(($, e, next) => next(e))
+
+  // A command the person let run: the briefs it names may now be read.
+  on('tool.run', { tool: 'Bash' }, ($, e, next) => (approve(e.tool_use_id), next(e))).catch(($, e, next) => next(e))
+
+  // The feedback evidence tool, served once the permission check let it run, and to the lead alone. A tool this mod registers is heard
+  // by its exact name only, which the engine's generated list of tool names does not know until the mod has loaded: hence the cast.
+  on('tool.run', { tool: `mcp__teamwire__${EVIDENCE}` } as unknown as { tool: 'Bash' }, async ($, e, next) =>
+    e.agentId ? next(e) : ({ result: await evidence($) } as never),
+  ).catch(($, e, next) => next(e))
 
   // The lead's background work: a shell it runs in the background (or the person sends there with Ctrl+B), a monitor.
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
