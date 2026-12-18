@@ -542,3 +542,65 @@ test('a brief named by a command the person denied is never opened; one the pers
   expect(flat((await ui.drawn()) as Node)).toContain('Rotate the signing keys')
   await ui.unmount()
 })
+
+test("SCHEDULED lists the team's scheduled prompts in one place: the lead's own and its members', from boards in the shared store", async ($, on) => {
+  let t = NOW
+  const store = new Map<string, unknown>([
+    ['board:s-member', { session: 's-member', pane: 'wN:p2', at: NOW, crons: [{ id: 'm1', recurring: true, prompt: 'watch the queue', when: 'every 10 minutes' }] }],
+    ['board:s-other', { session: 's-other', pane: 'wX:p9', at: NOW, crons: [{ id: 'o1', recurring: true, prompt: 'not this team' }] }],
+  ])
+  on('clock.now', () => ({ value: (t += 100) }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('session.id', () => ({ value: 's-lead' }) as never)
+  on('env.get', (_, e) => ({ value: (e as { name: string }).name === 'HERDR_PANE_ID' ? 'wN:p1' : undefined }) as never)
+  on('store.keys', () => ({ value: [...store.keys()] }) as never)
+  on('store.get', (_, e) => ({ value: store.get((e as { key: string }).key) }) as never)
+  on('store.set', (_, e) => (store.set((e as { key: string }).key, (e as { value: unknown }).value), { value: undefined }) as never)
+  on('store.delete', (_, e) => (store.delete((e as { key: string }).key), { value: undefined }) as never)
+  on('prompt.submit', (_, e) => ({ text: (e as { text: string }).text }) as never)
+  on('classic.Stop', () => ({}) as never)
+  on('session.end', () => ({ sessionId: 's-lead' }) as never)
+  on('process.run', (_, e) => ok((e as { argv: string[] }).argv[2] === 'read' ? '' : herdr('working')))
+  on('tool.call', (_, e) => {
+    const tool = (e as { tool: string }).tool
+    const result = tool === 'CronCreate' ? { id: 'c1', humanSchedule: 'every 5 minutes', recurring: true, nextFireAt: NOW + 300_000 } : tool === 'Bash' ? 'ok' : { id: 'c1' }
+    return { result, text: 'ok' } as never
+  })
+  const draw = async () => {
+    const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+    const text = flat((await ui.drawn()) as Node)
+    await ui.unmount()
+    return text
+  }
+
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "Run the queue checks"` } as never)
+  await $.tool.call({ tool: 'CronCreate', cron: '*/5 * * * *', prompt: 'check the CI run', recurring: true } as never)
+  expect(store.get('board:s-lead')).toMatchObject({ session: 's-lead', pane: 'wN:p1', crons: [{ id: 'c1', prompt: 'check the CI run', when: 'every 5 minutes' }] })
+  let drawn = await draw()
+  expect(drawn).toContain('SCHEDULED')
+  expect(drawn).toContain('2 prompts')
+  expect(drawn).toContain('check the CI run')
+  expect(drawn).toContain('every 5 minutes · next')
+  expect(drawn).toContain('watch the queue')
+  expect(drawn).toContain('every 10 minutes')
+  expect(drawn).not.toContain('not this team')
+
+  // A turn's end names what is still scheduled: a /loop's wakeup is a one-shot with its time in its fields.
+  await $.classic.Stop({ stop_hook_active: false, session_crons: [{ id: 'c1', schedule: '*/5 * * * *', recurring: true, prompt: 'check the CI run' }, { id: 'w1', schedule: '45 14 15 10 *', recurring: false, prompt: '/loop watch the deploy' }] } as never)
+  drawn = await draw()
+  expect(drawn).toContain('/loop watch the deploy')
+  expect(drawn).toContain('once · next 14:45')
+  expect(drawn).toContain('every 5 minutes')
+
+  await $.prompt.submit({ text: 'check the CI run', origin: { kind: 'scheduled-trigger' } } as never)
+  expect(await draw()).toContain('scheduled prompt fired: check the CI run')
+
+  await $.tool.call({ tool: 'CronDelete', id: 'c1' } as never)
+  expect((store.get('board:s-lead') as { crons: unknown[] }).crons).toHaveLength(1)
+  expect(await draw()).toContain('2 prompts')
+
+  await $.session.end({ reason: 'clear', sessionId: 's-lead', resume: {} } as never)
+  expect(store.has('board:s-lead')).toBe(false)
+})

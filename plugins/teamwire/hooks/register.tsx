@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Beat, Cmd, Lead, Link, Member, MemberState, Msg } from '../types'
+import type { Beat, Board, Cmd, Lead, Link, Member, MemberState, Msg, Plan, Sched } from '../types'
 import type { GrokSub, HerdrCall } from './model'
 import {
   ago,
@@ -26,6 +26,8 @@ import {
   isVar,
   isStale,
   jobsOnScreen,
+  oneShotAt,
+  plansOf,
   KIND_LABEL,
   LEAD,
   modelOnScreen,
@@ -59,6 +61,7 @@ const tickAtom = atom({ plugin: 'teamwire', key: 'tick' } as const, 0)
 const selectedAtom = atom({ plugin: 'teamwire', key: 'selected' } as const, '')
 const linkAtom = atom({ plugin: 'teamwire', key: 'link' } as const, null as Link | null)
 const cmdsAtom = atom({ plugin: 'teamwire', key: 'cmds' } as const, [] as Cmd[])
+const plansAtom = atom({ plugin: 'teamwire', key: 'plans' } as const, [] as Plan[])
 
 // Pastel, warm and few: the wires are copper and their current is yellow; red is kept for what needs you,
 // green for room to spare. Each state is a step along one family, not a colour of its own.
@@ -117,6 +120,8 @@ let dismissed = false
 let wasFlowing = false
 // herdr polls so far: every fifth reads the Claude members' footers.
 let polls = 0
+// Poll ticks so far: every fifth reads the boards of scheduled prompts.
+let ticks = 0
 // When the team last went from idle to busy, for the stand-down summary.
 let burstAt: number | undefined
 let lastStatus: string | undefined
@@ -234,6 +239,13 @@ const linkUp = async ($: EngineInterface, from: string, to: string) => {
   await update($, linkAtom, () => ({ from, to, until: now + LINK_MS }))
 }
 
+/** What a member runs on: its agent, model and effort. */
+const about = (m: Member) => [m.engine, m.model, m.effort].filter(Boolean).join(' · ')
+
+/** When a scheduled prompt runs: how it repeats, and its next run in local time while that is ahead. */
+const whenOf = (p: Sched, now: number) =>
+  [p.recurring ? p.when : 'once', p.fireAt && p.fireAt > now ? `next ${new Date(p.fireAt).toTimeString().slice(0, 5)}` : undefined].filter(Boolean).join(' · ')
+
 const patch = ($: EngineInterface, id: string, fn: (m: Member) => Member) => mutate($, list => list.map(m => (m.id === id ? fn(m) : m)))
 
 const show = async ($: EngineInterface) => {
@@ -253,11 +265,42 @@ const wire = async ($: EngineInterface, id: string, fresh: Omit<Member, 'id' | '
 const job = ($: EngineInterface, task: string, engine: string, what: string, cmd: string) =>
   wire($, `job:${task}`, { name: oneLine(what, 24), kind: 'job', engine, role: oneLine(cmd || what, 400), state: 'working' })
 
-/** A background task of the lead's has ended: done, or failed. */
-const jobEnds = async ($: EngineInterface, task: string, failed = false) => {
-  if (!(await read($, membersAtom)).some(m => m.id === `job:${task}` && m.state === 'working')) return
+/** A background task of the lead's has ended: done, or failed. `id` is the task's, or its member's (`job:…`). */
+const jobEnds = async ($: EngineInterface, id: string, failed = false) => {
+  const key = id.startsWith('job:') ? id : `job:${id}`
+  if (!(await read($, membersAtom)).some(m => m.id === key && m.state === 'working')) return
   const now = await $.clock.now()
-  await patch($, `job:${task}`, m => ({ ...m, state: failed ? 'failed' : 'done', ...surge('in', now) }))
+  await patch($, key, m => ({ ...m, state: failed ? 'failed' : 'done', ...surge('in', now) }))
+}
+
+// This session's scheduled prompts. Every session's teamwire keeps its own on a board in the plugin's store, which the user's
+// sessions share, so a lead sees its members' schedules beside its own.
+let mine: Sched[] = []
+const boardOf = (session: string) => `board:${session}`
+
+const publish = async ($: EngineInterface) => {
+  const session = await $.session.id()
+  const board: Board = { session, pane: (await $.env.get('HERDR_PANE_ID')) || undefined, at: await $.clock.now(), crons: mine }
+  await (mine.length ? $.store.set(boardOf(session), board) : $.store.delete(boardOf(session))).catch(() => undefined)
+  await pollPlans($)
+}
+
+/** SCHEDULED: the boards of this session and of its members, read from the store. A board unchanged for a week is a session that died. */
+const pollPlans = async ($: EngineInterface) => {
+  // No schedule of its own and no herdr member whose board could matter: the store stays unread.
+  if (!mine.length && !(await read($, membersAtom)).some(m => m.kind === 'herdr')) {
+    if ((await read($, plansAtom)).length) await update($, plansAtom, () => [])
+    return
+  }
+  const now = await $.clock.now()
+  const boards: Board[] = []
+  for (const key of (await $.store.keys().catch(() => [])).filter(k => k.startsWith('board:'))) {
+    const b = (await $.store.get(key).catch(() => undefined)) as Board | undefined
+    if (b && now - b.at > 7 * 86_400_000) await $.store.delete(key).catch(() => undefined)
+    else if (b) boards.push(b)
+  }
+  const plans = plansOf(boards, await $.session.id(), await read($, membersAtom))
+  if (JSON.stringify(plans) !== JSON.stringify(await read($, plansAtom))) await update($, plansAtom, () => plans)
 }
 
 const note = async ($: EngineInterface, from: string, to: string, text: string) => {
@@ -386,8 +429,9 @@ const pollHerdr = async ($: EngineInterface) => {
       const owed = state === 'working' || state === 'blocked' ? m.owed : false
       // Gone from herdr, its background work went with it.
       const bg = !a ? undefined : jobs.has(m.id) ? jobs.get(m.id) : m.jobs
-      if (state === m.state && name === m.name && engine === m.engine && pane === m.pane && model === m.model && owed === m.owed && bg === m.jobs) return m
-      return { ...m, state, name, engine, model, owed, jobs: bg, ...(pane ? { pane } : {}), ...(m.state === 'working' && state === 'reply' ? surge('in', now) : {}) }
+      const sid = a?.agent_session?.value ?? m.sid
+      if (state === m.state && name === m.name && engine === m.engine && pane === m.pane && model === m.model && owed === m.owed && bg === m.jobs && sid === m.sid) return m
+      return { ...m, state, name, engine, model, owed, jobs: bg, sid, ...(pane ? { pane } : {}), ...(m.state === 'working' && state === 'reply' ? surge('in', now) : {}) }
     }),
   )
   await pollGrokSubs($, agents)
@@ -498,9 +542,16 @@ export const register: Register = on => {
       ...(u?.context.percent !== undefined ? { ctx: { percent: u.context.percent, tokens: u.context.tokens ?? 0, window: u.context.window } } : {}),
       ...(u?.cost ? { usd: u.cost.usd } : {}),
     }))
-    $.clock.every(POLL_MS, () => void Promise.all([pollAgents($), pollHerdr($), pollSessions($), pushStatus($)]).catch(() => undefined))
+    $.clock.every(POLL_MS, () => void Promise.all([pollAgents($), pollHerdr($), pollSessions($), pushStatus($), ticks++ % 5 === 0 ? pollPlans($) : undefined]).catch(() => undefined))
     $.clock.every(FRAME_MS, () => void animate($).catch(() => undefined))
     if ((await read($, membersAtom)).some(m => m.kind !== 'job')) await show($)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // A session that ends (exit, /clear) takes its board down: its scheduled prompts end with it.
+  on('session.end', async ($, e, next) => {
+    if (mine.length) await $.store.delete(boardOf(e.sessionId)).catch(() => undefined)
+    mine = []
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -670,6 +721,26 @@ export const register: Register = on => {
     return r
   }).catch(($, e, next) => next(e))
 
+  // A prompt this session schedules (CronCreate, a /loop with an interval), and one it cancels: on its board at once.
+  on('tool.call', { tool: 'CronCreate' }, async ($, e, next) => {
+    const r = await next(e)
+    if (!e.agentId && r.deny === undefined && r.isError !== true) {
+      const c = r.result
+      mine = [...mine.filter(x => x.id !== c.id), { id: c.id, recurring: c.recurring, prompt: e.prompt, when: c.recurring ? c.humanSchedule : undefined, fireAt: c.nextFireAt }]
+      await publish($)
+    }
+    return r
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: 'CronDelete' }, async ($, e, next) => {
+    const r = await next(e)
+    if (r.deny === undefined && r.isError !== true && mine.some(x => x.id === e.id)) {
+      mine = mine.filter(x => x.id !== e.id)
+      await publish($)
+    }
+    return r
+  }).catch(($, e, next) => next(e))
+
   on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
     const r = await next(e)
     const task = e.task_id ?? e.shell_id
@@ -677,20 +748,38 @@ export const register: Register = on => {
     return r
   }).catch(($, e, next) => next(e))
 
-  // A background task's notification says it ended.
+  // A background task's notification says it ended; a scheduled prompt firing runs as work until the turn's end.
   on('prompt.submit', async ($, e, next) => {
     if (e.origin.kind === 'task-notification') for (const t of endedTasks(e.text)) await jobEnds($, t.id, t.failed)
+    if (e.origin.kind === 'scheduled-trigger') {
+      const at = await $.clock.now()
+      await update($, beatsAtom, list => [...list, { at, who: LEAD, kind: 'work' as const, text: `scheduled prompt fired: ${oneLine(e.text, 120)}` }].slice(-40))
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
-  // Each turn's end lists the background work still in flight: what teamwire missed joins, what is gone is done.
+  // Each turn's end lists the background work still in flight and the prompts still scheduled: what teamwire missed joins, what is gone is done.
+  // An engine that sends no list says nothing about that kind.
   on('classic.Stop', async ($, e, next) => {
-    // An engine that sends no list says nothing about what still runs.
-    if (!e.background_tasks) return next(e)
-    const tasks = e.background_tasks.filter(t => t.type !== 'subagent' && !t.type.includes('teammate'))
     const known = await read($, membersAtom)
-    for (const t of tasks) if (!known.some(m => m.id === `job:${t.id}`)) await job($, t.id, t.type, t.description, t.command ?? '')
-    for (const m of known) if (m.kind === 'job' && m.state === 'working' && !tasks.some(t => `job:${t.id}` === m.id)) await jobEnds($, m.id.slice(4))
+    if (e.background_tasks) {
+      const tasks = e.background_tasks.filter(t => t.type !== 'subagent' && !t.type.includes('teammate'))
+      for (const t of tasks) if (!known.some(m => m.id === `job:${t.id}`)) await job($, t.id, t.type, t.description, t.command ?? '')
+      for (const m of known) if (m.kind === 'job' && m.state === 'working' && !tasks.some(t => `job:${t.id}` === m.id)) await jobEnds($, m.id)
+    }
+    if (e.session_crons) {
+      const now = await $.clock.now()
+      // A repeating cron reads as the engine phrased it when it was made, else its expression; a one-shot is its next run, from its fields.
+      const listed = e.session_crons.map(c => {
+        const was = mine.find(x => x.id === c.id)
+        return { id: c.id, recurring: c.recurring, prompt: c.prompt, ...(c.recurring ? { when: was?.when ?? c.schedule, fireAt: was?.fireAt } : { fireAt: oneShotAt(c.schedule, now) }) }
+      })
+      // Published while any is scheduled, so the board's time says this session is alive.
+      if (listed.length || mine.length) {
+        mine = listed
+        await publish($)
+      }
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -908,7 +997,7 @@ export const register: Register = on => {
           ...head,
           ...under,
           { t: label, c: color },
-          { t: ` · ${oneLine([m.engine, m.model, m.effort].filter(Boolean).join(' · ') || '—', room)}`, d: true },
+          { t: ` · ${oneLine(about(m) || '—', room)}`, d: true },
           ...(mx ? [{ t: `  ${mx}`, c: ASH }] : []),
         ])
       } else {
@@ -940,7 +1029,7 @@ export const register: Register = on => {
       const m = selected
       const label = (t: string) => ({ t: t.padEnd(9), d: true })
       focus.push([label('state'), { t: ` ${BADGE[m.state]} `, c: INK, bg: COLOR[m.state], b: true }, { t: `  for ${dur(now - (m.stateAt ?? m.addedAt))}`, d: true }])
-      focus.push([label('agent'), { t: [KIND_LABEL[m.kind], m.engine, m.model, m.effort].filter(Boolean).join(' · ') }])
+      focus.push([label('agent'), { t: [KIND_LABEL[m.kind], about(m)].filter(Boolean).join(' · ') }])
       if (m.jobs) focus.push([label('bg work'), { t: m.jobs, c: BUTTER }])
       wrapCells(m.role || '—', W - 10).forEach((t, i) => focus.push([label(i ? '' : 'task'), { t }]))
       focus.push([label('spend'), { t: metrics(m) || '—' }])
@@ -954,12 +1043,16 @@ export const register: Register = on => {
     let left = room - 1 - (roomTiles ? 7 : 2) - (fan.rows + 2) - 2
     const focusN = selected ? Math.max(0, Math.min(focus.length, left - 2)) : 0
     left -= focusN ? focusN + 2 : 0
+    const plans = await read($, plansAtom)
+    const planN = Math.max(0, Math.min(6, plans.length, left - 2))
+    left -= planN ? planN + 2 : 0
     const actN = Math.max(0, Math.min(6, beats.length, left - 2))
     left -= actN ? actN + 2 : 0
     const commsN = Math.max(0, Math.min(3, msgs.length, left - 2))
     // Sections with something to show but no room: say so, or they look empty.
     const hidden = [
       ...(selected && focusN < focus.length ? ['FOCUS'] : []),
+      ...(plans.length > planN ? [`SCHEDULED ${plans.length - planN}`] : []),
       ...(beats.length && !actN ? [`ACTIVITY ${beats.length}`] : []),
       ...(msgs.length && !commsN ? [`COMMS ${msgs.length}`] : []),
     ]
@@ -1042,6 +1135,20 @@ export const register: Register = on => {
           <Box flexDirection="column" marginTop={1}>
             {section(`FOCUS · ${oneLine(selected.name, 24)}`, `press ${members.indexOf(selected) + 1} to close`, COLOR[selected.state])}
             {focus.slice(0, focusN).map((segs, i) => line(`f${i}`, segs))}
+          </Box>
+        )}
+
+        {planN > 0 && (
+          <Box flexDirection="column" marginTop={1}>
+            {section('SCHEDULED', `${plans.length} prompts · the team's`)}
+            {plans.slice(0, planN).map((p, i) =>
+              line(`s${i}`, [
+                { t: '◷ ', c: LINEN },
+                { t: padCells(oneLine(nameOf(p.who), 14), 15), b: true, c: p.who === LEAD ? GOLD : undefined },
+                { t: padCells(oneLine(whenOf(p, now), 34), 35), c: LINEN },
+                { t: oneLine(p.prompt, Math.max(10, W - 54)), d: true },
+              ]),
+            )}
           </Box>
         )}
 
