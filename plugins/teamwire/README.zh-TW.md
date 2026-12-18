@@ -23,7 +23,8 @@
 - **狀態列**：面板關閉或沒有繪製、且有成員在工作或有回覆等待時，在提示字元下方以一行摘要：`◆ team 2 working · 1 reply · ctx 38% · /teamwire`
 - **背景工作**：領導在背景執行的 shell 與監看（monitor）會以專屬的線接在領導下，顯示為 `background · shell` / `background · monitor`。名稱是工作的用途（description），任務是執行的指令；結束後變成 `DONE`（以失敗結束則為 `FAILED`）。只有背景工作時不會開啟面板或發出通知。herdr 中的 Claude 成員會在任務列末端顯示自己的背景工作（`bg 1 shell, 1 monitor`）。
 - **意見回饋**：對領導說「送出 teamwire 意見回饋：…」或執行 `/teamwire:feedback`，代理會讀取 teamwire 看到的內容（工具 `feedback_evidence`：成員、ACTIVITY、領導最近 20 筆呼叫 herdr 的指令與 teamwire 從每筆讀到的內容），並在 [devicki/dev-toolkit](https://github.com/devicki/dev-toolkit/issues?q=label%3Ateamwire-feedback) 以 `teamwire-feedback` 標籤撰寫 GitHub issue。issue 只包含修正 teamwire 需要的資訊：版本、症狀，以及名稱、路徑、工作內容全部換成佔位符的指令形態，不寫是哪個專案或公司的工作。你讀過草稿並同意後才會發出；此儲存庫是公開的。
-- **SCHEDULED**：把團隊的排程提示依執行時間先後列在同一個清單：領導自己的 cron、`/loop`、wakeup，以及每位 herdr 成員的排程，格式為 `擁有者 · every 5 minutes · next 14:30 · 提示`（只執行一次的為 `once · next 14:45`）。每個工作階段的 teamwire 會把自己的排程放到外掛儲存區（使用者的各工作階段共用的檔案）的看板上，領導再依 herdr 回報的成員面板工作階段 ID 找到該看板。排程執行時會記在 ACTIVITY。成員也要使用 teamwire 才會出現在這裡。
+- **SCHEDULED**：把團隊的排程提示依執行時間先後列在同一個清單：領導自己的 cron、`/loop`、wakeup，以及每位 herdr 成員的排程，格式為 `擁有者 · every 5 minutes · next 14:30 · 提示`（只執行一次的為 `once · next 14:45`）。每個工作階段的 teamwire 會把自己的排程放到外掛儲存區（使用者的各工作階段共用的檔案）的看板上，領導再依 herdr 回報的成員面板工作階段 ID 找到該看板。排程執行時會記在 ACTIVITY。成員也要使用 teamwire 才會出現在這裡。 按下提示即可在 FOCUS 看到全文。
+- **成員的核准由領導處理**：做著領導交辦工作的 herdr 成員停在權限詢問時，teamwire 會從畫面讀出問題，連同交辦的任務通知領導一次。領導檢查是否符合該任務，再用工具 `answer_member` 回答：`approve` 按下「只允許這一次」的選項（絕不選「不再詢問」），`deny` 按下拒絕。按之前會重新讀取問題，沒有問題就什麼都不按。每次回答都記在 ACTIVITY（`approved by lead: …`）。這個工具呼叫也會經過領導工作階段的權限檢查：領導是 bypass 就直接回答，否則先問人。通知是送給領導的訊息，會用掉領導的一個回合。設定 `TEAMWIRE_LEAD_APPROVES=0` 時，核准只由人進行。工具 `team_status` 讓領導隨時讀取團隊狀態（狀態、權限模式、任務、正在做什麼或等待的問題、排程）。
 - **權限模式**：每位 herdr 成員的資訊列末端以一個詞顯示它以什麼權限執行。不論各 CLI 怎麼稱呼，略過所有檢查的模式一律顯示為 `bypass`（珊瑚色）：Claude `--dangerously-skip-permissions`、Codex `--dangerously-bypass-approvals-and-sandbox`／`--yolo`、Grok `--always-approve`、Devin／Gemini 的 bypass／yolo；其他為 `accept edits`、`plan`、`auto`、`default`。來源是代理的啟動參數（herdr 的 `pane process-info`，只讀代理自己的行程一次，只保留模式），Claude Code 與 Devin 的模式可能改變，所以也從畫面底部讀取。領導自己的模式顯示在上方標籤：`◆ LEAD · IDLE · BYPASS`。
 - **狀態**：`WORKING`、`REPLY READY`（已完成但尚未讀取）、`NEEDS YOU`（等待核准或問題回覆，包括子代理的工具呼叫正在等你核准）、`IDLE`、`DONE`、`FAILED`。
 
@@ -64,7 +65,7 @@
 - 按鍵（`c`、`l`、`1`–`9`）在面板取得焦點時才有作用：點一下面板，或按 ctrl+x tab。`c` 只保留仍在工作或在等你的成員，其餘都清除，包括尚未讀取的回覆。
 - 只有在終端機寬度達 144 欄以上時，面板才會自動開啟（手動開過一次後為 110 欄）。
 - 面板高度不夠時，會保留儀表板與配線圖，依序省略 COMMS、ACTIVITY、FOCUS；省略的區段會寫在按鍵旁的一行（`+ ACTIVITY 6 · COMMS 3 hidden`）。把面板拉高就會顯示。過長的文字會在面板邊緣以 `…` 截斷，完整的工作內容可在 FOCUS 中查看。
-- mod 以你的使用者權限在 Claude Code 內執行，沒有沙箱。teamwire 只執行 `herdr` 指令，只把自己的排程看板寫入外掛儲存區；只讀取其他工作階段的狀態檔、dstack 委派的 brief 檔與 grok 的子代理紀錄。
+- mod 以你的使用者權限在 Claude Code 內執行，沒有沙箱。teamwire 只執行 `herdr` 指令，只把自己的排程看板寫入外掛儲存區；只有領導用 `answer_member` 回答時，才會在成員的面板按鍵；只讀取其他工作階段的狀態檔、dstack 委派的 brief 檔與 grok 的子代理紀錄。
 - 在由組織管理的 Claude Code 中，自行安裝的外掛可能收不到這些事件。
 - 已知限制：以變數接收目標的 herdr 呼叫（shell 函式或迴圈）會依指令中寫出的窗格編號找到成員，從檔案載入的腳本內的呼叫則無法偵測；CLI 模型是依目前畫面底部的文字讀取；其他工作階段的狀態來自 Claude Code 內部的狀態檔，若該格式改變，這類成員會停在最後的狀態；成員之間的訊息不會畫出專屬的線，而是讓兩條線一起閃爍。
 

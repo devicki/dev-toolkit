@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Member } from '../types'
-import { byUrgency, finishedToDrop, progressOf, FINISHED_MS, JOB_FINISHED_MS, fromAgent, modeOfArgs, modeOnScreen, shapeOf, launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
+import { answerKeys, questionOnScreen, byUrgency, finishedToDrop, progressOf, FINISHED_MS, JOB_FINISHED_MS, fromAgent, modeOfArgs, modeOnScreen, shapeOf, launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
 
 test('herdrCalls finds who the lead talks to, through quotes, options and chains', async () => {
   expect(herdrCalls(`herdr agent prompt wN:p2 "Review the diff; report \\"only\\" bugs" --wait --timeout 120000`)).toEqual([
@@ -381,4 +381,41 @@ test('the layout: the urgent first and the finished last, newest first; a tail b
   expect(finishedToDrop([job, parent, child, fresh, focused], now, 'herdr:wN:p4').map(m => m.id)).toEqual(['job:b1'])
   expect(progressOf('Writing parser tests', 'Map callers', 'map every caller')).toBe('Writing parser tests')
   expect(progressOf('Map callers', 'Map callers', 'x')).toBeUndefined()
+})
+
+const CLAUDE_ASK = ` Bash command
+ ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
+   python3 -c "print(42)"
+   Run a Python one-liner
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for: python3 *
+   3. Yes, and switch to auto mode · auto mode handles these prompts for you
+   4. No
+
+ tab to amend · esc to cancel`
+const CODEX_ASK = `Would you like to run the following command?
+$ rm -rf build
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for this command (a)
+  3. No, and tell Codex what to do differently (esc)`
+
+test("a member's permission question, read off its screen; approve presses the plain yes once, deny presses no", async () => {
+  const q = questionOnScreen(`● 42\n${CLAUDE_ASK}`)!
+  expect(q.text).toContain('python3 -c "print(42)"')
+  expect(q.text).toContain('Do you want to proceed?')
+  expect(q.text).not.toContain('╌')
+  expect(q.options.map(o => o.n)).toEqual(['1', '2', '3', '4'])
+  expect(answerKeys(q, 'approve')).toEqual(['1'])
+  expect(answerKeys(q, 'deny')).toEqual(['4'])
+  const c = questionOnScreen(CODEX_ASK)!
+  expect(c.text).toContain('$ rm -rf build')
+  expect(answerKeys(c, 'approve')).toEqual(['1'])
+  expect(answerKeys(c, 'deny')).toEqual(['3'])
+  // Never the option that stops asking.
+  expect(answerKeys({ text: '', options: [{ n: '1', label: "Yes, and don't ask again", selected: true }] }, 'approve')).toBeUndefined()
+  // An update prompt is no permission question.
+  expect(questionOnScreen('› 1. Update now (runs `npm install -g @openai/codex`)\n  2. Skip\n  3. Skip until next version')).toBeUndefined()
+  expect(answerKeys({ text: '', options: [{ n: '1', label: 'Yes', selected: true }] }, 'deny')).toEqual(['esc'])
 })

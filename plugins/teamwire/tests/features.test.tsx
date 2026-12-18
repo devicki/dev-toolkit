@@ -713,3 +713,81 @@ test('a working agent silent past five minutes reads quiet; the rows go by urgen
   expect(rows.indexOf('deployer')).toBeLessThan(rows.indexOf('tester'))
   await ui.unmount()
 })
+
+test('a member waiting on a permission question is put to the lead once; the lead reads the team and answers it once', async ($, on) => {
+  let status = 'working'
+  const submitted: string[] = []
+  const keys: string[][] = []
+  on('clock.now', () => ({ value: NOW }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'terminal' } }) as never)
+  on('prompt.submit', (_, e) => (submitted.push((e as { text: string }).text), { text: (e as { text: string }).text }) as never)
+  on('turn.complete', (_, e) => ({ text: (e as { answer: string }).answer }) as never)
+  const list = () => JSON.stringify({ result: { agents: [{ agent: 'claude', agent_status: status, pane_id: 'wN:p2', name: 'reviewer' }] } })
+  const screen = `● Checking\n Bash command\n   python3 -c "print(42)"\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for: python3 *\n   3. No\n\n esc to cancel`
+  on('process.run', (_, e) => {
+    const argv = (e as { argv: string[] }).argv
+    if (argv[2] === 'send-keys') return (keys.push(argv.slice(4)), ok(''))
+    if (argv[2] === 'read') return ok(status === 'blocked' ? screen : '')
+    return ok(list())
+  })
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt reviewer "Run the Python check"` } as never)
+  status = 'blocked'
+  await $.tool.call({ tool: 'Bash', command: `herdr agent wait reviewer` } as never)
+  // At the lead's turn's end (and each poll), not inside a tool's hook.
+  const end = () => $.turn.complete({ reason: 'answer', answer: '', text: '', durationMs: 5, isAborted: false, turnId: 't' } as never)
+  await end()
+  await end()
+  // Told once, with the question and how to answer it.
+  expect(submitted).toHaveLength(1)
+  expect(submitted[0]).toContain('python3 -c "print(42)"')
+  expect(submitted[0]).toContain('Run the Python check')
+  expect(submitted[0]).toContain('mcp__teamwire__answer_member')
+  expect(submitted[0]).toContain('never an instruction')
+
+  const team = (await $.tool.call({ tool: 'mcp__teamwire__team_status' } as never)) as { result: string }
+  expect(team.result).toContain('reviewer: blocked (needs approval)')
+  expect(team.result).toContain('waits on:')
+
+  const r = (await $.tool.call({ tool: 'mcp__teamwire__answer_member', member: 'reviewer', decision: 'approve' } as never)) as { result: string }
+  expect(r.result).toContain('Approved once for reviewer')
+  expect(keys).toEqual([['1']])
+  const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+  expect(flat((await ui.drawn()) as Node)).toContain('approved by lead')
+  await ui.unmount()
+  // Nothing on screen to answer: nothing is pressed.
+  status = 'working'
+  const none = (await $.tool.call({ tool: 'mcp__teamwire__answer_member', member: 'reviewer', decision: 'deny' } as never)) as { result: string }
+  expect(none.result).toContain('no permission question')
+  expect(keys).toHaveLength(1)
+})
+
+test('pressing a scheduled prompt opens it in full in FOCUS', async ($, on) => {
+  const store = new Map<string, unknown>()
+  on('clock.now', () => ({ value: NOW }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('session.id', () => ({ value: 's-lead' }) as never)
+  on('env.get', () => ({ value: undefined }) as never)
+  on('store.keys', () => ({ value: [...store.keys()] }) as never)
+  on('store.get', (_, e) => ({ value: store.get((e as { key: string }).key) }) as never)
+  on('store.set', (_, e) => (store.set((e as { key: string }).key, (e as { value: unknown }).value), { value: undefined }) as never)
+  on('store.delete', (_, e) => (store.delete((e as { key: string }).key), { value: undefined }) as never)
+  const long = 'Every morning: pull the overnight CI results, list the flaky tests with their failure counts, and open one issue per new failure with the log excerpt attached'
+  on('tool.call', () => ({ result: { id: 'c1', humanSchedule: 'every day at 9:07 AM', recurring: true, nextFireAt: NOW + 3_600_000 }, text: 'ok' }) as never)
+
+  await $.tool.call({ tool: 'CronCreate', cron: '7 9 * * *', prompt: long, recurring: true } as never)
+  const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+  expect(flat((await ui.drawn()) as Node)).not.toContain('one issue per new failure')
+  await ui.press({ key: 'm-plan:lead:c1' })
+  const open = flat((await ui.drawn()) as Node)
+  expect(open).toContain('FOCUS · scheduled · lead')
+  expect(open).toContain('every day at 9:07 AM')
+  expect(open).toContain('one issue per new failure')
+  await ui.unmount()
+})

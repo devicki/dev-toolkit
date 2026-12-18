@@ -471,6 +471,41 @@ export function modeOnScreen(agent: string, screen: string): string | undefined 
   }
 }
 
+/** A permission question on an agent's screen: what it asks, and the numbered options it offers. */
+export type Question = { text: string; options: { n: string; label: string; selected: boolean }[] }
+
+/**
+ * The permission question a CLI agent shows, read off its screen: the numbered options at the bottom and the lines that ask.
+ * Undefined where no option says yes (an update prompt, a menu): that is no permission question.
+ */
+export function questionOnScreen(screen: string): Question | undefined {
+  const lines = screen.split('\n').map(l => l.replace(/\s+$/, ''))
+  const opt = /^[\s│]*([❯›>])?\s*(\d)\.\s+(.+?)[\s│]*$/
+  let last = -1
+  for (let i = lines.length - 1; i >= 0 && last < 0; i--) if (opt.test(lines[i]!)) last = i
+  if (last < 0) return
+  let first = last
+  while (first > 0 && opt.test(lines[first - 1]!)) first--
+  const options = lines.slice(first, last + 1).map(l => {
+    const m = opt.exec(l)!
+    return { n: m[2]!, label: m[3]!.trim(), selected: !!m[1] }
+  })
+  if (!options.some(o => /^yes\b/i.test(o.label))) return
+  // Rules and frames (box drawing, U+2500–U+257F) say nothing of what is asked.
+  const asked = lines.slice(Math.max(0, first - 8), first).filter(l => l.trim() && !/^[\s\u2500-\u257f-]+$/.test(l))
+  return { text: [...asked.map(l => l.trim()), ...options.map(o => `${o.n}. ${o.label}`)].join('\n'), options }
+}
+
+/** The keys that answer a question once: approve picks the plain yes (never "don't ask again"), deny picks no, else cancels. */
+export function answerKeys(q: Question, decision: 'approve' | 'deny'): string[] | undefined {
+  if (decision === 'approve') {
+    const yes = q.options.find(o => /^yes\b/i.test(o.label) && !/don'?t ask|always|auto|session|remember|all |every/i.test(o.label))
+    return yes ? [yes.n] : undefined
+  }
+  const no = q.options.find(o => /^no\b/i.test(o.label))
+  return no ? [no.n] : ['esc']
+}
+
 /** A Claude model id as a short label: `claude-haiku-5-5` → `haiku 5.5`. */
 export const shortModel = (m: string) => m.replace(/^claude-/, '').replace(/\[.*\]$/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2')
 
