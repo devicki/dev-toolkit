@@ -283,6 +283,9 @@ test("background work: a Claude footer's counts, the notifications that end a ta
   expect(jobsOnScreen('reply\n  ▸ ~/repo   ◆ main\n  ⏵⏵ bypass permissions on · 1 shell, 1 monitor · esc to interrupt · ↓ to manage\n')).toBe('1 shell, 1 monitor')
   expect(jobsOnScreen('  ⏵⏵ bypass permissions on · 2 shells · ← 3 agents · ↓ to manage')).toBe('2 shells, 3 agents')
   expect(jobsOnScreen('ran 1 shell command\n\n  ⏵⏵ bypass permissions on (shift+tab to cycle)')).toBeUndefined()
+  // A shell beside a cron: one count for both kinds; and a footer without the `↓ to manage` hint still counts.
+  expect(jobsOnScreen('x\n  ⏵⏵ bypass permissions on · 2 background tasks · ↓ to manage')).toBe('2 background tasks')
+  expect(jobsOnScreen('x\n  ⏵⏵ bypass permissions on · 1 shell')).toBe('1 shell')
   const n = (id: string, rest: string) => `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>t</tool-use-id>\n${rest}\n</task-notification>`
   // A monitor's event carries no ending status; it must not borrow the next notification's.
   expect(endedTasks(`${n('m1', '<event>ERROR x</event>')}\n${n('b1', '<status>completed</status>')}`)).toEqual([{ id: 'b1', failed: false }])

@@ -572,7 +572,7 @@ const pollHerdr = async ($: EngineInterface) => {
       const bg = !a ? undefined : jobs.has(m.id) ? jobs.get(m.id) : m.jobs
       const said = fromHerdr(m, a?.agent_status, now)
       // A Claude member idle on work it left in the background has not answered yet: that work wakes it.
-      const state = said === 'reply' && m.state === 'working' && /shell|monitor|workflow/.test(bg ?? '') ? 'working' : said
+      const state = said === 'reply' && m.state === 'working' && /shell|monitor|workflow|background/.test(bg ?? '') ? 'working' : said
       const name = m.name === target && a ? (a.name ?? `${a.agent}·${a.pane_id.split(':')[1]}`) : m.name
       const engine = a?.agent ?? m.engine
       const pane = a?.pane_id ?? m.pane
