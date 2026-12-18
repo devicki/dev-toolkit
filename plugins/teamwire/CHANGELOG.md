@@ -1,5 +1,12 @@
 # teamwire 플러그인 변경 이력
 
+## 0.1.21
+- 팀장의 백그라운드 작업 표시: 백그라운드로 실행한(또는 Ctrl+B로 보낸) Bash와 Monitor가 `background · shell` / `background · monitor` 팀원으로 팀장에게 붙음(선 `╌╌╌`/`╍╍╍`). 이름은 description, 맡은 일은 명령. 작업 알림, `TaskStop`, 턴이 끝날 때 받는 실행 중 작업 목록(`classic.Stop`의 `background_tasks`)으로 DONE/FAILED가 됨. 놓친 작업은 그 목록에서 합류. 이것만으로는 패널을 열거나 토스트·상태줄·`team stood down`을 띄우지 않음
+- herdr의 Claude 팀원이 돌리는 백그라운드 작업 표시: 화면 하단(`1 shell, 1 monitor · ← 2 agents · ↓ to manage`)을 10초마다 읽어 맡은 일 줄 끝에 `bg 1 shell, 1 monitor, 2 agents`로 보여 줌. FOCUS에도 표시
+- 피드백 받기: 스킬 `teamwire:feedback`("teamwire 피드백 남겨줘")과 도구 `feedback_evidence`. 에이전트가 teamwire가 본 것(팀원, ACTIVITY, 팀장이 herdr를 부른 최근 명령 20개와 각 명령에서 읽은 것. 못 읽었으면 `nothing`)을 읽고, 프로젝트·회사·개인 정보와 이름·경로·작업 내용을 빼고 명령 형태만 남긴 보고서를 써서, 사용자 승인 후 devicki/dev-toolkit에 `teamwire-feedback` 라벨 GitHub 이슈로 올림
+- `"$(cat brief.md)"`로 맡기면 역할이 비던 문제 수정: brief 파일의 첫 줄을 역할로 읽음(아직 없으면 2초마다 다시 읽음)
+- `c clear finished`가 안 읽은 답(REPLY)도 지움. 일하는 중이거나 NEEDS YOU인 팀원만 남김
+
 ## 0.1.20
 - 답을 낸 팀원(REPLY READY)의 탭이나 pane을 팀장이 닫으면 REPLY로 계속 남아 `c clear finished`로도 안 지워지던 문제 수정: herdr 목록에서 사라진 팀원은 일하던 중일 때만 DONE으로 바꿨음. 이제 REPLY나 IDLE이었어도 목록에서 사라지면 DONE(실패였으면 FAILED 유지)이 되어 지울 수 있음
 - 역할 문구에 같은 명령이 정한 변수를 채움: `S=…; herdr agent prompt X "배정 문서 $S/brief.md 를 읽고 …"`가 `$S` 그대로 찍히던 문제 수정. 실행 중에야 정해지는 값(`$(…)`)은 그대로 둠

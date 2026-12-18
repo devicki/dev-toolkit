@@ -18,6 +18,8 @@ A **mod** that draws your agent team as a live wiring diagram. When the lead ses
 - **COMMS**: the last handoffs and messages, `from → to`, first line and age.
 - **Alerts**: a toast when a member needs you (plus a desktop notification through your notification channel), when an answer is ready, when one fails, and when the team stands down.
 - **Status line**: with the pane closed or not drawn, one line under the prompt keeps the team in sight: `◆ team 2 working · 1 reply · ctx 38% · /teamwire`.
+- **Background work**: the lead's background shells and monitors hang off the lead on their own wire as `background · shell` / `background · monitor`, named by what they are for, with the command as their task, until they end (`DONE`, or `FAILED` on a failed exit). Alone they open no pane and raise no alerts. A Claude member in herdr shows its own background work at the end of its task row (`bg 1 shell, 1 monitor`).
+- **Feedback**: tell the lead "send teamwire feedback: …" (or run `/teamwire:feedback`). The agent reads what teamwire saw (the tool `feedback_evidence`: the team, ACTIVITY, the lead's last 20 commands that name herdr and what teamwire read from each) and writes a GitHub issue for [devicki/dev-toolkit](https://github.com/devicki/dev-toolkit/issues?q=label%3Ateamwire-feedback) labelled `teamwire-feedback`. The issue holds only what helps fix teamwire: versions, the symptom, and command shapes with every name, path and task replaced, never which project or company the work was for. It is posted only after you read the draft and say yes; the repository is public.
 - **States**: `WORKING`, `REPLY READY` (finished, not read yet), `NEEDS YOU` (an approval or a question is open, including a subagent's tool call waiting on your approval), `IDLE`, `DONE`, `FAILED`.
 
 Each kind of member hangs on its own wire:
@@ -28,6 +30,7 @@ Each kind of member hangs on its own wire:
 | teammate (agent teams) | `═══` dim | `═══` lit |
 | herdr (codex, grok, …) | `───` | `━━━` |
 | session (another Claude session) | `┈┈┈` | `┉┉┉` |
+| background (the lead's shell, monitor) | `╌╌╌` | `╍╍╍` |
 
 ## Where the data comes from
 
@@ -35,8 +38,9 @@ Each kind of member hangs on its own wire:
 |---|---|---|
 | Subagents, teammates | `agent.spawn`, `$.agent.list()`, `session.send` / `session.receive`; model and effort from each model request (`turn.step`); approvals from `tool.check`; tool calls and tokens from `tool.call` / `turn.complete` | nothing |
 | The lead | `session.measure` (context window, cost), `turn.start` / `turn.complete` | nothing |
+| The lead's background work | its Bash calls run in the background (or sent there with Ctrl+B) and its Monitor calls; each ends with its notification, `TaskStop`, or when it leaves the list of running work a turn ends with (`classic.Stop`) | nothing |
 | Other Claude sessions | the lead's SendMessage (`session.send`); state from each session's status file (`~/.claude/sessions/*.json`, read only) every 2 s: busy, waiting on an approval or a question, idle, ended | nothing |
-| CLI agents in herdr panes | the lead's `herdr agent prompt / send-keys / read / wait` commands, or dstack's `delegate.py run / wait / close`; state from `herdr agent list` every 2 s; model read once from the agent's footer. A grok's own subagents hang under that grok, read from grok's session files (`~/.grok/sessions/…/subagents/*/meta.json`), found by the session id herdr's grok integration reports | [herdr](https://herdr.dev) |
+| CLI agents in herdr panes | the lead's `herdr agent prompt / send-keys / read / wait` commands, or dstack's `delegate.py run / wait / close`; state from `herdr agent list` every 2 s; model read once from the agent's footer, and a Claude member's background work from the same footer every 10 s. A grok's own subagents hang under that grok, read from grok's session files (`~/.grok/sessions/…/subagents/*/meta.json`), found by the session id herdr's grok integration reports | [herdr](https://herdr.dev) |
 
 Without herdr, everything but the external CLI agents works.
 
@@ -51,8 +55,8 @@ The pane opens by itself on the first handoff. Close it and it stays closed for 
 
 ## Good to know
 
-- **No tokens.** Hooks run inside Claude Code; nothing is added to the prompt or the conversation. The cost is local: one `herdr agent list` every 2 s while herdr members exist, and redraws (~7 per second) while current flows or anyone works.
-- Press keys (`c`, `l`, `1`–`9`) reach the pane once it holds the focus: click it, or ctrl+x tab.
+- **No tokens.** Hooks run inside Claude Code; nothing is added to the prompt or the conversation. The cost is local: one `herdr agent list` every 2 s while herdr members exist, a footer read per Claude member every 10 s, and redraws (~7 per second) while current flows or anyone works.
+- Press keys (`c`, `l`, `1`–`9`) reach the pane once it holds the focus: click it, or ctrl+x tab. `c` clears every member not still working or waiting on you, unread answers included.
 - The pane opens unasked only on a terminal 144 columns or wider (110 once you have opened it).
 - A short pane keeps the dashboard and the diagram and drops COMMS, then ACTIVITY, then FOCUS; a line beside the keys names what it left out (`+ ACTIVITY 6 · COMMS 3 hidden`). A taller pane shows them. Long text is cut with `…` at the pane's edge; FOCUS shows a member's full task.
 - A mod runs inside Claude Code with your user permissions. It has no sandbox. teamwire runs the `herdr` command and nothing else, and writes no files; it reads only other sessions' status files, the brief files of dstack delegations, and grok's subagent records.

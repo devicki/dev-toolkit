@@ -5,10 +5,11 @@ export type MemberState = 'working' | 'reply' | 'blocked' | 'idle' | 'done' | 'f
 export type Dir = 'out' | 'in'
 
 export type Member = {
-  /** agentId for Claude agents, `herdr:<target>` for herdr panes, `peer:<to>` for other sessions, `grok:<subagent id>` for a grok member's own subagents. */
+  /** agentId for Claude agents, `herdr:<target>` for herdr panes, `peer:<to>` for other sessions, `grok:<subagent id>` for a grok member's own subagents, `job:<task id>` for the lead's background work. */
   id: string
   name: string
-  kind: 'subagent' | 'teammate' | 'herdr' | 'peer'
+  /** `job`: a shell or monitor the lead runs in the background. */
+  kind: 'subagent' | 'teammate' | 'herdr' | 'peer' | 'job'
   /** Agent type (`Explore`) or CLI kind (`grok`, `codex`). */
   engine: string
   /** One line: what the lead handed it. */
@@ -45,6 +46,8 @@ export type Member = {
   parent?: string
   /** A Claude agent the engine ran in the background: its Agent call returns at once. */
   bg?: boolean
+  /** herdr claude: the background work its own footer counts (`1 shell, 1 monitor · 2 agents`). */
+  jobs?: string
   addedAt: number
 }
 
@@ -57,6 +60,9 @@ export type BeatKind = 'join' | 'work' | 'reply' | 'done' | 'fail' | 'block' | '
 
 /** One line of ACTIVITY: a member joined or changed state. `who` is a member id. */
 export type Beat = { at: number; who: string; kind: BeatKind; text: string }
+
+/** A Bash command of the lead's that names herdr or delegate.py, and what teamwire read from it: a feedback report's evidence. */
+export type Cmd = { at: number; cmd: string; read: string }
 
 export type Lead = {
   busy: boolean
@@ -71,6 +77,6 @@ export type Lead = {
 
 declare module 'claude-code' {
   interface PluginState {
-    teamwire: { members: Member[]; msgs: Msg[]; beats: Beat[]; lead: Lead; tick: number; selected: string; link: Link | null }
+    teamwire: { members: Member[]; msgs: Msg[]; beats: Beat[]; lead: Lead; tick: number; selected: string; link: Link | null; cmds: Cmd[] }
   }
 }
