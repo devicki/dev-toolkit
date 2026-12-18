@@ -1430,7 +1430,7 @@ export const register: Register = on => {
       said.forEach((x, i) => focus.push([label(i ? '' : 'comms'), { t: `${nameOf(x.from)} → ${nameOf(x.to)}  `, c: GOLD }, { t: oneLine(x.text, W - 40), d: true }, { t: `  ${ago(now - x.at)}`, d: true }]))
     }
 
-    // ── Room: an inline pane is short; diagram, then FOCUS, ACTIVITY, COMMS ──
+    // ── Room: an inline pane is short; diagram, then FOCUS (drawn last, but given room first), SCHEDULED, ACTIVITY, COMMS ──
     const room = e.props.scroll?.bodyRows ?? 40
     const roomTiles = room - (fan.rows + 1) - 4 >= 7
     let left = room - 1 - (roomTiles ? 7 : 2) - (fan.rows + 2) - 2
@@ -1526,20 +1526,6 @@ export const register: Register = on => {
           )}
         </Box>
 
-        {focusN > 0 && selected && (
-          <Box flexDirection="column" marginTop={1}>
-            {section(`FOCUS · ${oneLine(selected.name, 24)}`, keyOf(selected.id) < 9 ? `press ${keyOf(selected.id) + 1} to close` : 'press its name to close', COLOR[selected.state])}
-            {focus.slice(0, focusN).map((segs, i) => line(`f${i}`, segs))}
-          </Box>
-        )}
-
-        {focusN > 0 && selectedPlan && (
-          <Box flexDirection="column" marginTop={1}>
-            {section(`FOCUS · scheduled · ${oneLine(nameOf(selectedPlan.who), 20)}`, 'press it again to close', LINEN)}
-            {focus.slice(0, focusN).map((segs, i) => line(`f${i}`, segs))}
-          </Box>
-        )}
-
         {planN > 0 && (
           <Box flexDirection="column" marginTop={1}>
             {section('SCHEDULED', `${plans.length} prompts · the team's`)}
@@ -1585,6 +1571,21 @@ export const register: Register = on => {
                   { t: `  ${ago(now - m.at)}`, d: true },
                 ]),
               )}
+          </Box>
+        )}
+
+        {/* FOCUS sits last: the sections above stay put, and only the detail of what was pressed changes. */}
+        {focusN > 0 && selected && (
+          <Box flexDirection="column" marginTop={1}>
+            {section(`FOCUS · ${oneLine(selected.name, 24)}`, keyOf(selected.id) < 9 ? `press ${keyOf(selected.id) + 1} to close` : 'press its name to close', COLOR[selected.state])}
+            {focus.slice(0, focusN).map((segs, i) => line(`f${i}`, segs))}
+          </Box>
+        )}
+
+        {focusN > 0 && selectedPlan && (
+          <Box flexDirection="column" marginTop={1}>
+            {section(`FOCUS · scheduled · ${oneLine(nameOf(selectedPlan.who), 20)}`, 'press it again to close', LINEN)}
+            {focus.slice(0, focusN).map((segs, i) => line(`f${i}`, segs))}
           </Box>
         )}
 
