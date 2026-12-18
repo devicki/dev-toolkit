@@ -795,5 +795,7 @@ test('pressing a scheduled prompt opens it in full in FOCUS', async ($, on) => {
   expect(open).toContain('FOCUS · scheduled · lead')
   expect(open).toContain('every day at 9:07 AM')
   expect(open).toContain('one issue per new failure')
+  // FOCUS is the pane's last section: the list above it stays where it was.
+  expect(open.indexOf('FOCUS · scheduled')).toBeGreaterThan(open.indexOf('SCHEDULED'))
   await ui.unmount()
 })
