@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Member } from '../types'
-import { launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
+import { launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
 
 test('herdrCalls finds who the lead talks to, through quotes, options and chains', async () => {
   expect(herdrCalls(`herdr agent prompt wN:p2 "Review the diff; report \\"only\\" bugs" --wait --timeout 120000`)).toEqual([
@@ -294,4 +294,27 @@ test("background work: a Claude footer's counts, the notifications that end a ta
   expect(herdrCalls(`herdr agent prompt x "$(cat $D/b.md)"`)[0]?.brief).toBeUndefined()
   // The lead's own background work neither keeps the team busy nor stands it down.
   expect(busyCount([member({ kind: 'job', state: 'working' }), member({ state: 'reply' })])).toBe(0)
+})
+
+test('scheduled prompts: a one-shot fires at the time its fields fix; the team list holds the lead and its herdr members, soonest first', async () => {
+  const now = new Date(2026, 9, 15, 9, 0).getTime()
+  expect(oneShotAt('30 14 15 10 *', now)).toBe(new Date(2026, 9, 15, 14, 30).getTime())
+  // Feb 28 has passed this year: next year's.
+  expect(oneShotAt('30 14 28 2 *', now)).toBe(new Date(2027, 1, 28, 14, 30).getTime())
+  expect(oneShotAt('*/5 * * * *', now)).toBeUndefined()
+  expect(oneShotAt('0 9 * * 1-5', now)).toBeUndefined()
+  const cron = (id: string, fireAt?: number) => ({ id, recurring: true, prompt: id, fireAt })
+  const boards = [
+    { session: 'me', pane: 'wN:p1', at: now, crons: [cron('mine', 300)] },
+    { session: 's2', pane: 'wN:p2', at: now, crons: [cron('member', 100)] },
+    { session: 's3', pane: 'wX:p9', at: now, crons: [cron('stranger', 50)] },
+    { session: 's4', pane: 'wN:p4', at: now, crons: [cron('gone member', 10)] },
+  ]
+  const members = [member({ id: 'herdr:wN:p2', pane: 'wN:p2', state: 'working' }), member({ id: 'herdr:wN:p4', pane: 'wN:p4', state: 'done' })]
+  expect(plansOf(boards, 'me', members).map(p => [p.who, p.id])).toEqual([
+    ['herdr:wN:p2', 'member'],
+    ['lead', 'mine'],
+  ])
+  // A pane whose session herdr names takes only that session's board: one that started over leaves the old board out.
+  expect(plansOf(boards, 'me', [member({ id: 'herdr:wN:p2', pane: 'wN:p2', sid: 's9' })]).map(p => p.id)).toEqual(['mine'])
 })

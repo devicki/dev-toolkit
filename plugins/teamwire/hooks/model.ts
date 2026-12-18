@@ -1,4 +1,4 @@
-import type { Beat, Dir, Member, MemberState, Msg } from '../types'
+import type { Beat, Board, Dir, Member, MemberState, Msg, Plan } from '../types'
 
 export const LEAD = 'lead'
 export const BURST_MS = 4000
@@ -361,6 +361,31 @@ export const endedTasks = (text: string) =>
     const status = /<status>([^<]+)<\/status>/.exec(n)?.[1]?.trim()
     return id && status && /^(completed|failed|killed|stopped)$/.test(status) ? [{ id, failed: status === 'failed' }] : []
   })
+
+/** When a one-shot cron (`30 14 28 2 *`: minute, hour, day, month all fixed) fires, in local time; undefined for one that repeats. */
+export function oneShotAt(cron: string, now: number): number | undefined {
+  const f = cron.trim().split(/\s+/)
+  if (f.length !== 5 || !f.slice(0, 4).every(x => /^\d+$/.test(x))) return
+  const [min, hour, day, month] = f.map(Number) as [number, number, number, number]
+  const year = new Date(now).getFullYear()
+  const at = new Date(year, month - 1, day, hour, min).getTime()
+  // Past already this year (a minute's grace for one firing now): next year's.
+  return at >= now - 60_000 ? at : new Date(year + 1, month - 1, day, hour, min).getTime()
+}
+
+/**
+ * The team's scheduled prompts, soonest first: the lead's own board, and each herdr member's, found by the pane it runs in.
+ * Boards of sessions that are no member stay out: the store holds every session of the user's.
+ */
+export function plansOf(boards: Board[], self: string, members: Member[]): Plan[] {
+  const plans = boards.flatMap(b => {
+    // By session where herdr names it, so a pane that started a new session does not inherit the board of the one before.
+    const mine = (m: Member) => (m.sid ? m.sid === b.session : m.pane !== undefined && m.pane === b.pane)
+    const who = b.session === self ? LEAD : members.find(m => m.kind === 'herdr' && m.state !== 'done' && m.state !== 'failed' && mine(m))?.id
+    return who ? b.crons.map(c => ({ ...c, who })) : []
+  })
+  return plans.sort((a, b) => (a.fireAt ?? Infinity) - (b.fireAt ?? Infinity))
+}
 
 /** A Claude model id as a short label: `claude-haiku-5-5` → `haiku 5.5`. */
 export const shortModel = (m: string) => m.replace(/^claude-/, '').replace(/\[.*\]$/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2')

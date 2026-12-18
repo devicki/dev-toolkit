@@ -1,5 +1,10 @@
 # teamwire 플러그인 변경 이력
 
+## 0.1.22
+- 팀의 예약 작업을 한눈에: 새 SCHEDULED 목록이 팀장 자신과 herdr 팀원들의 예약 작업(CronCreate, `/loop`, ScheduleWakeup)을 실행이 가까운 순으로 보여 줌. `주인 · every 5 minutes · next 14:30 · 프롬프트`, 한 번만 도는 것은 `once · next 14:45`
+- 동작 방식: 세션마다 teamwire가 자기 예약을 플러그인 저장소(`$.store`, 사용자의 세션들이 함께 쓰는 JSON 파일)의 `board:<세션 id>`에 올림. 소스는 CronCreate/CronDelete와 턴 끝의 `classic.Stop` `session_crons`. 세션이 끝나면 보드를 내리고, 일주일 동안 갱신이 없는 보드는 지움. 팀장은 herdr가 알려 주는 팀원 pane의 세션 id(`agent_session`)로 보드를 찾으며, 모르면 pane으로 찾음. 같은 pane에서 새로 시작한 세션은 이전 보드를 물려받지 않음
+- 예약 작업이 실행되면 ACTIVITY에 `scheduled prompt fired: …`로 남음
+
 ## 0.1.21
 - 팀장의 백그라운드 작업 표시: 백그라운드로 실행한(또는 Ctrl+B로 보낸) Bash와 Monitor가 `background · shell` / `background · monitor` 팀원으로 팀장에게 붙음(선 `╌╌╌`/`╍╍╍`). 이름은 description, 맡은 일은 명령. 작업 알림, `TaskStop`, 턴이 끝날 때 받는 실행 중 작업 목록(`classic.Stop`의 `background_tasks`)으로 DONE/FAILED가 됨. 놓친 작업은 그 목록에서 합류. 이것만으로는 패널을 열거나 토스트·상태줄·`team stood down`을 띄우지 않음
 - herdr의 Claude 팀원이 돌리는 백그라운드 작업 표시: 화면 하단(`1 shell, 1 monitor · ← 2 agents · ↓ to manage`)을 10초마다 읽어 맡은 일 줄 끝에 `bg 1 shell, 1 monitor, 2 agents`로 보여 줌. FOCUS에도 표시

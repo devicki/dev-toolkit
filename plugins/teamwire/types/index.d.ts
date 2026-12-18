@@ -36,6 +36,8 @@ export type Member = {
   session?: string
   /** herdr: the pane it lives in, once resolved. */
   pane?: string
+  /** herdr: the session id herdr's integration reports for the agent in that pane (a Claude session's own id). */
+  sid?: string
   /** herdr: when the lead last prompted it; idle reports just after are stale. */
   sentAt?: number
   /** herdr: it holds work this lead handed it. A pane busy with someone else's work leaves the member as it was. */
@@ -64,6 +66,23 @@ export type Beat = { at: number; who: string; kind: BeatKind; text: string }
 /** A Bash command of the lead's that names herdr or delegate.py, and what teamwire read from it: a feedback report's evidence. */
 export type Cmd = { at: number; cmd: string; read: string }
 
+/** A prompt a session scheduled to run later: a cron (CronCreate, a /loop with an interval) or a one-shot (a wakeup, a dynamic /loop). */
+export type Sched = {
+  id: string
+  recurring: boolean
+  prompt: string
+  /** A repeating one: as the engine phrased it when it was made (`every 5 minutes`), else its cron expression. */
+  when?: string
+  /** Its next run, epoch ms, when known. */
+  fireAt?: number
+}
+
+/** One session's scheduled prompts, which its teamwire keeps in the plugin's store (one file the user's sessions share) for a lead to read. */
+export type Board = { session: string; pane?: string; at: number; crons: Sched[] }
+
+/** A line of SCHEDULED: whose prompt it is (the lead, or a member's id) and the prompt. */
+export type Plan = Sched & { who: string }
+
 export type Lead = {
   busy: boolean
   model: string
@@ -77,6 +96,6 @@ export type Lead = {
 
 declare module 'claude-code' {
   interface PluginState {
-    teamwire: { members: Member[]; msgs: Msg[]; beats: Beat[]; lead: Lead; tick: number; selected: string; link: Link | null; cmds: Cmd[] }
+    teamwire: { members: Member[]; msgs: Msg[]; beats: Beat[]; lead: Lead; tick: number; selected: string; link: Link | null; cmds: Cmd[]; plans: Plan[] }
   }
 }
