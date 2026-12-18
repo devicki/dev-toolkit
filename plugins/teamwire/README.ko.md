@@ -20,6 +20,8 @@
 - **COMMS**: 최근 지시·메시지. `보낸 쪽 → 받는 쪽`, 첫 줄, 경과 시간.
 - **알림**: 팀원이 승인이나 답을 기다리면 토스트와 데스크톱 알림(설정한 알림 채널), 답이 준비되거나 실패했을 때, 팀 작업이 끝났을 때 토스트.
 - **상태줄**: 패널을 닫았거나 그려지지 않을 때 프롬프트 아래 한 줄로 요약합니다. `◆ team 2 working · 1 reply · ctx 38% · /teamwire`
+- **백그라운드 작업**: 팀장이 백그라운드로 돌리는 셸과 모니터가 팀장에게서 따로 선을 받아 `background · shell` / `background · monitor`로 붙습니다. 이름은 무엇을 위한 작업인지(description), 맡은 일은 실행한 명령이고, 끝나면 `DONE`(실패로 끝나면 `FAILED`)이 됩니다. 이것만으로는 패널을 열거나 알림을 띄우지 않습니다. herdr의 Claude 팀원은 자기 백그라운드 작업을 맡은 일 줄 끝에 보여 줍니다(`bg 1 shell, 1 monitor`).
+- **피드백**: 팀장에게 "teamwire 피드백 남겨줘: …"라고 하거나 `/teamwire:feedback`을 실행하면, 에이전트가 teamwire가 본 것(도구 `feedback_evidence`: 팀원, ACTIVITY, 팀장이 herdr를 부른 최근 명령 20개와 각 명령에서 읽은 것)을 읽고 [devicki/dev-toolkit](https://github.com/devicki/dev-toolkit/issues?q=label%3Ateamwire-feedback)에 `teamwire-feedback` 라벨로 GitHub 이슈를 씁니다. 이슈에는 teamwire를 고치는 데 필요한 것만 들어갑니다. 버전, 증상, 이름·경로·작업 내용을 모두 자리표시자로 바꾼 명령 형태이고, 어떤 프로젝트나 회사 일인지는 적지 않습니다. 초안을 읽고 승인해야 올라가며, 이 저장소는 공개입니다.
 - **상태**: `WORKING`, `REPLY READY`(끝났는데 아직 안 읽음), `NEEDS YOU`(승인이나 질문 대기. 서브에이전트의 도구 호출이 승인을 기다릴 때 포함), `IDLE`, `DONE`, `FAILED`.
 
 팀원 종류마다 선 모양이 다릅니다.
@@ -30,6 +32,7 @@
 | teammate (agent teams) | `═══` 흐림 | `═══` 밝음 |
 | herdr (codex, grok 등) | `───` | `━━━` |
 | session (다른 Claude 세션) | `┈┈┈` | `┉┉┉` |
+| background (팀장의 셸, 모니터) | `╌╌╌` | `╍╍╍` |
 
 ## 데이터를 받는 곳
 
@@ -37,8 +40,9 @@
 |---|---|---|
 | 서브에이전트, agent teams 팀원 | `agent.spawn`, `$.agent.list()`, `session.send` / `session.receive`. 모델과 effort는 매 모델 요청(`turn.step`), 승인 대기는 `tool.check`, 도구 호출 수와 토큰은 `tool.call` / `turn.complete`에서 | 없음 |
 | 팀장 | `session.measure`(context, 비용), `turn.start` / `turn.complete` | 없음 |
+| 팀장의 백그라운드 작업 | 백그라운드로 실행한(또는 Ctrl+B로 보낸) Bash 호출과 Monitor 호출. 끝은 작업 알림, `TaskStop`, 또는 턴이 끝날 때 받는 실행 중 작업 목록(`classic.Stop`)에서 빠졌을 때 | 없음 |
 | 다른 Claude 세션 | 팀장의 SendMessage (`session.send`). 상태는 2초마다 각 세션의 상태 파일(`~/.claude/sessions/*.json`, 읽기만)에서: 작업 중, 승인·질문 대기, 대기, 종료 | 없음 |
-| herdr 패널의 CLI 에이전트 | 팀장이 실행한 `herdr agent prompt / send-keys / read / wait`, 또는 dstack의 `delegate.py run / wait / close`. 상태는 2초마다 `herdr agent list`, 모델은 에이전트 화면 하단에서 한 번 읽음. grok이 직접 부른 서브에이전트는 grok 세션 파일(`~/.grok/sessions/…/subagents/*/meta.json`)에서 읽어 그 grok 아래에 붙이며, 세션 id는 herdr의 grok 연동이 알려 줌 | [herdr](https://herdr.dev) |
+| herdr 패널의 CLI 에이전트 | 팀장이 실행한 `herdr agent prompt / send-keys / read / wait`, 또는 dstack의 `delegate.py run / wait / close`. 상태는 2초마다 `herdr agent list`, 모델은 에이전트 화면 하단에서 한 번 읽고, Claude 팀원의 백그라운드 작업은 같은 하단에서 10초마다 읽음. grok이 직접 부른 서브에이전트는 grok 세션 파일(`~/.grok/sessions/…/subagents/*/meta.json`)에서 읽어 그 grok 아래에 붙이며, 세션 id는 herdr의 grok 연동이 알려 줌 | [herdr](https://herdr.dev) |
 
 herdr가 없으면 외부 CLI 팀원만 빼고 모두 동작합니다.
 
@@ -53,8 +57,8 @@ herdr가 없으면 외부 CLI 팀원만 빼고 모두 동작합니다.
 
 ## 알아둘 점
 
-- **토큰을 쓰지 않습니다.** 훅은 Claude Code 안에서만 실행되고, 프롬프트나 대화에 아무것도 넣지 않습니다. 드는 비용은 로컬 자원뿐입니다. herdr 팀원이 있을 때 2초마다 `herdr agent list` 한 번, 전류가 흐르거나 누군가 일하는 동안 초당 약 7번 다시 그리기.
-- 단축키(`c`, `l`, `1`~`9`)는 패널에 포커스가 있을 때 동작합니다. 패널을 클릭하거나 ctrl+x tab.
+- **토큰을 쓰지 않습니다.** 훅은 Claude Code 안에서만 실행되고, 프롬프트나 대화에 아무것도 넣지 않습니다. 드는 비용은 로컬 자원뿐입니다. herdr 팀원이 있을 때 2초마다 `herdr agent list` 한 번, Claude 팀원마다 10초에 한 번 화면 하단 읽기, 전류가 흐르거나 누군가 일하는 동안 초당 약 7번 다시 그리기.
+- 단축키(`c`, `l`, `1`~`9`)는 패널에 포커스가 있을 때 동작합니다. 패널을 클릭하거나 ctrl+x tab. `c`는 일하는 중이거나 당신을 기다리는 팀원만 남기고 지웁니다. 안 읽은 답도 지웁니다.
 - 패널이 자동으로 열리려면 터미널 폭이 144칸 이상이어야 합니다(한 번 직접 연 뒤에는 110칸).
 - 패널이 낮으면 대시보드와 배선도를 남기고 COMMS, ACTIVITY, FOCUS 순으로 뺍니다. 뺀 섹션은 단축키 옆 한 줄에 적습니다(`+ ACTIVITY 6 · COMMS 3 hidden`). 패널을 키우면 다시 보입니다. 긴 문장은 패널 끝에서 `…`로 자르고, 맡긴 일 전체는 FOCUS에서 봅니다.
 - 모드는 Claude Code 안에서 사용자 권한으로 실행되며 샌드박스가 없습니다. teamwire가 실행하는 명령은 `herdr`뿐이고, 파일은 쓰지 않습니다. 읽는 파일은 다른 세션의 상태 파일, dstack 위임의 brief 파일, grok의 서브에이전트 기록뿐입니다.

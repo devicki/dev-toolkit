@@ -399,3 +399,146 @@ test("a grok member's own subagents join the team from grok's session files, and
   drawn = await draw()
   expect(tile(drawn, 'DONE')).toBe('1')
 })
+
+test("the lead's background shell and monitor join while they run, and end by notification, TaskStop or the turn's end", async ($, on) => {
+  let t = NOW
+  let opened = 0
+  on('clock.now', () => ({ value: (t += 100) }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => (opened++, { value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('prompt.submit', (_, e) => ({ text: (e as { text: string }).text }) as never)
+  on('classic.Stop', () => ({}) as never)
+  on('tool.call', (_, e) => {
+    const tool = (e as { tool: string }).tool
+    const result = tool === 'Bash' ? { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' } : tool === 'Monitor' ? { taskId: 'm1', timeoutMs: 60000 } : { message: 'stopped' }
+    return { result, text: 'ok' } as never
+  })
+  const draw = async () => {
+    const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+    const rows = (await ui.drawn()) as Node
+    await ui.unmount()
+    return flat(rows)
+  }
+
+  await $.tool.call({ tool: 'Bash', command: 'merge-gate.sh aez-4206 2>&1 | tail -12', description: 'Rerun the full merge gate', run_in_background: true } as never)
+  await $.tool.call({ tool: 'Monitor', command: 'tail -f ci.log | grep --line-buffered ERROR', description: 'CI errors', timeout_ms: 60000 } as never)
+  // Background work alone opens nothing.
+  expect(opened).toBe(0)
+  let drawn = await draw()
+  expect(drawn).toContain('Rerun the full')
+  expect(drawn).toContain('background · shell')
+  expect(drawn).toContain('merge-gate.sh aez-4206')
+  expect(drawn).toContain('background · monitor')
+  expect(drawn.match(/ WORKING /g)?.length).toBe(2)
+
+  await $.prompt.submit({ text: '<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>\n</task-notification>', origin: { kind: 'task-notification' } } as never)
+  await $.tool.call({ tool: 'TaskStop', task_id: 'm1' } as never)
+  drawn = await draw()
+  expect(drawn).toContain(' FAILED ')
+  expect(drawn).toContain(' DONE ')
+  expect(drawn).not.toContain(' WORKING ')
+
+  // A turn's end: a shell teamwire never saw start joins; at the next, gone from the list, it is done.
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'b2', type: 'shell', status: 'running', description: 'npm test', command: 'npm test' }, { id: 'a9', type: 'subagent', status: 'running', description: 'Explore' }] } as never)
+  drawn = await draw()
+  expect(drawn).toContain('npm test')
+  expect(drawn).not.toContain('Explore')
+  expect(drawn.match(/ WORKING /g)?.length).toBe(1)
+  await $.classic.Stop({ stop_hook_active: false } as never)
+  expect((await draw()).match(/ WORKING /g)?.length).toBe(1)
+  await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as never)
+  expect(await draw()).not.toContain(' WORKING ')
+})
+
+test("a Claude member's own background work shows on its row, read from its footer", async ($, on) => {
+  on('clock.now', () => ({ value: NOW }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  const list = JSON.stringify({ result: { agents: [{ agent: 'claude', agent_status: 'working', pane_id: 'wN:p2' }] } })
+  const footer = '● Running the gate\n\n  ▸ ~/repo   ◆ main   ◇ Opus 5.5·high\n  ⏵⏵ bypass permissions on · 1 shell, 1 monitor · ← 2 agents · ↓ to manage\n'
+  on('process.run', (_, e) => ok((e as { argv: string[] }).argv[2] === 'read' ? footer : list))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "Run the merge gate"` } as never)
+  const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+  const drawn = flat((await ui.drawn()) as Node)
+  expect(drawn).toContain('bg 1 shell, 1 monitor, 2 agents')
+  expect(drawn).toContain('Opus 5.5')
+  await ui.unmount()
+})
+
+test("the feedback evidence tool hands the agent what teamwire saw: the team, the lead's herdr commands and what it read from each", async ($, on) => {
+  on('clock.now', () => ({ value: NOW }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('session.version', () => ({ value: { version: '2.1.352' } }) as never)
+  on('fs.read', () => ({ value: '{ "name": "teamwire", "version": "9.9.9" }' }) as never)
+  on('process.run', (_, e) => ok((e as { argv: string[] }).argv[2] === 'read' ? '' : herdr('working')))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "Review the diff"` } as never)
+  await $.tool.call({ tool: 'Bash', command: `herdr pane run wN:p5 cy` } as never)
+  await $.tool.call({ tool: 'Bash', command: `git status` } as never)
+
+  const r = (await $.tool.call({ tool: 'mcp__teamwire__feedback_evidence' } as never)) as { result: string }
+  expect(r.result).toContain('teamwire: 9.9.9')
+  expect(r.result).toContain('Claude Code: 2.1.352')
+  expect(r.result).toContain('never paste it')
+  expect(r.result).toContain('| grok·p2 | herdr | grok | working |')
+  expect(r.result).toContain('read: prompt wN:p2 "Review the diff"')
+  // A command teamwire made nothing of: the usual sign of a missed handoff.
+  expect(r.result).toContain('read: nothing')
+  expect(r.result).toContain('herdr pane run wN:p5 cy')
+  expect(r.result).not.toContain('git status')
+  // A subagent gets no evidence: the tool is the lead's.
+  expect(((await $.tool.call({ tool: 'mcp__teamwire__feedback_evidence', agentId: 'a1' } as never)) as { result: string }).result).toBe('ok')
+})
+
+test('clear finished takes an unread answer too; work still running stays', async ($, on) => {
+  let t = NOW
+  let status = 'working'
+  on('clock.now', () => ({ value: (t += 100) }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  const list = () => JSON.stringify({ result: { agents: [{ agent: 'grok', agent_status: status, pane_id: 'wN:p2' }, { agent: 'codex', agent_status: 'working', pane_id: 'wN:p3' }] } })
+  on('process.run', (_, e) => ok((e as { argv: string[] }).argv[2] === 'read' ? '' : list()))
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "Review the diff"; herdr agent prompt wN:p3 "Fix the test"` } as never)
+  t += 10_000
+  status = 'idle'
+  await $.tool.call({ tool: 'Bash', command: `herdr agent wait wN:p2` } as never)
+  const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+  expect(flat((await ui.drawn()) as Node)).toContain('REPLY READY')
+  await ui.press({ key: 'clear' })
+  const drawn = flat((await ui.drawn()) as Node)
+  expect(drawn).not.toContain('grok·p2')
+  expect(drawn).toContain('codex·p3')
+  await ui.unmount()
+})
+
+test('a brief named by a command the person denied is never opened; one the person let run becomes the role', async ($, on) => {
+  const opened: string[] = []
+  let deny = true
+  on('clock.now', () => ({ value: NOW }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('fs.read', (_, e) => (opened.push((e as { path: string }).path), { value: 'Rotate the signing keys\nsecret detail' }) as never)
+  on('process.run', (_, e) => ok((e as { argv: string[] }).argv[2] === 'read' ? '' : herdr('working')))
+  on('tool.check', () => (deny ? { decision: 'deny', reason: 'not allowed' } : { decision: 'allow' }) as never)
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "$(cat /home/me/.ssh/notes)"` } as never)
+  expect(opened).toEqual([])
+  deny = false
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "$(cat /work/brief.md)"` } as never)
+  expect(opened).toEqual(['/work/brief.md'])
+  const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+  expect(flat((await ui.drawn()) as Node)).toContain('Rotate the signing keys')
+  await ui.unmount()
+})

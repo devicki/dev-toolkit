@@ -1,7 +1,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
-import type { Beat, Lead, Link, Member, MemberState, Msg } from '../types'
+import type { Beat, Cmd, Lead, Link, Member, MemberState, Msg } from '../types'
 import type { GrokSub, HerdrCall } from './model'
 import {
   ago,
@@ -10,6 +10,7 @@ import {
   cells,
   chronicle,
   dur,
+  endedTasks,
   fanout,
   gauge,
   kTokens,
@@ -24,6 +25,7 @@ import {
   herdrCalls,
   isVar,
   isStale,
+  jobsOnScreen,
   KIND_LABEL,
   LEAD,
   modelOnScreen,
@@ -56,6 +58,7 @@ const leadAtom = atom({ plugin: 'teamwire', key: 'lead' } as const, { busy: fals
 const tickAtom = atom({ plugin: 'teamwire', key: 'tick' } as const, 0)
 const selectedAtom = atom({ plugin: 'teamwire', key: 'selected' } as const, '')
 const linkAtom = atom({ plugin: 'teamwire', key: 'link' } as const, null as Link | null)
+const cmdsAtom = atom({ plugin: 'teamwire', key: 'cmds' } as const, [] as Cmd[])
 
 // Pastel, warm and few: the wires are copper and their current is yellow; red is kept for what needs you,
 // green for room to spare. Each state is a step along one family, not a colour of its own.
@@ -89,12 +92,20 @@ const WIRE: Record<Member['kind'], { live: string; idle: string }> = {
   teammate: { live: '═', idle: '═' },
   herdr: { live: '━', idle: '─' },
   peer: { live: '┉', idle: '┈' },
+  job: { live: '╍', idle: '╌' },
 }
 
 type HerdrAgent = { agent: string; agent_status: string; pane_id: string; name?: string; cwd?: string; agent_session?: { value?: string } }
 
 // Briefs not on disk yet when their run was seen (the same command writes them): member id → path, read again each poll.
-const briefs = new Map<string, string>()
+// Opened only once the person let that command run: a file a denied command names is never read.
+const briefs = new Map<string, { path: string; use: string; ok: boolean }>()
+// Commands the person let run (they reached `tool.run`, or came back undenied), by tool_use_id, while they run.
+const allowed = new Set<string>()
+const approve = (use: string) => {
+  allowed.add(use)
+  for (const b of briefs.values()) if (b.use === use) b.ok = true
+}
 
 // Running commands whose variable targets named no agent herdr listed yet (the same command starts it): tool_use_id → what to match, and the panes listed before.
 const pending = new Map<string, { cmd: string; calls: HerdrCall[]; self?: string; seen: Set<string> }>()
@@ -104,6 +115,8 @@ const seen = new Map<string, string>()
 // The person closed the pane: stop opening it unasked until /teamwire.
 let dismissed = false
 let wasFlowing = false
+// herdr polls so far: every fifth reads the Claude members' footers.
+let polls = 0
 // When the team last went from idle to busy, for the stand-down summary.
 let burstAt: number | undefined
 let lastStatus: string | undefined
@@ -127,8 +140,9 @@ const mutate = async ($: EngineInterface, fn: (list: Member[]) => Member[]) => {
     return after
   })
   const name = (id: string) => after.find(m => m.id === id)?.name ?? id
-  // The moments a person should not miss reach them even with the pane closed.
+  // The moments a person should not miss reach them even with the pane closed; the lead's own background work raises none.
   for (const b of beats) {
+    if (after.find(m => m.id === b.who)?.kind === 'job') continue
     if (b.kind === 'block') {
       $.ui.toast(`▲ ${name(b.who)} needs you`, { timeoutMs: 20_000 })
       void $.ui.notify(`${name(b.who)} needs you: an approval or question is open`, { title: 'teamwire' }).catch(() => undefined)
@@ -137,19 +151,71 @@ const mutate = async ($: EngineInterface, fn: (list: Member[]) => Member[]) => {
   }
   if (busyBefore === 0 && busyAfter > 0) burstAt = now
   if (busyBefore > 0 && busyAfter === 0) {
-    const failed = after.filter(m => m.state === 'failed').length
+    const team = after.filter(m => m.kind !== 'job')
+    const failed = team.filter(m => m.state === 'failed').length
     // After a reload the burst start is gone; the earliest work clock still knows it.
     const start = burstAt ?? Math.min(now, ...after.map(m => m.since ?? now))
-    const text = `team stood down · ${after.length} members · ${dur(now - start)}${failed ? ` · ${failed} failed` : ''}`
+    const text = `team stood down · ${team.length} members · ${dur(now - start)}${failed ? ` · ${failed} failed` : ''}`
     $.ui.toast(`◆ ${text}`, { timeoutMs: 10_000 })
     beats.push({ at: now, who: LEAD, kind: failed ? 'fail' : 'done', text })
   }
   if (beats.length) await update($, beatsAtom, list => [...list, ...beats].slice(-40))
 }
 
+const EVIDENCE = 'feedback_evidence'
+
+/**
+ * What teamwire saw this session, for the agent writing a feedback report (the `teamwire:feedback` skill).
+ * Raw and private: it names the team's tasks and the lead's commands, so the report keeps only their shapes.
+ */
+const evidence = async ($: EngineInterface) => {
+  const at = new Date(await $.clock.now()).toISOString()
+  const version = await $.fs
+    .read(`${$.plugin.root}/.claude-plugin/plugin.json`)
+    .then(t => (JSON.parse(String(t)) as { version?: string }).version)
+    .catch(() => undefined)
+  const members = await read($, membersAtom)
+  const name = (id: string) => (id === LEAD ? 'lead' : (members.find(m => m.id === id)?.name ?? id))
+  const time = (t: number) => new Date(t).toISOString().slice(11, 19)
+  const cell = (t: string) => oneLine(t, 160).replace(/\|/g, '\\|')
+  // Other panes' directories say nothing about teamwire: left out.
+  const agents = (await herdrAgents($))?.map(a => ({ pane: a.pane_id, name: a.name, agent: a.agent, status: a.agent_status }))
+  const claude = await $.session
+    .version()
+    .then(v => v.version)
+    .catch(() => undefined)
+  return [
+    '# What teamwire saw (raw evidence: private, never paste it; the report keeps only shapes, per the teamwire:feedback skill)',
+    '',
+    `- when: ${at}`,
+    `- teamwire: ${version ?? '?'}`,
+    `- Claude Code: ${claude ?? '?'}`,
+    '',
+    '## Team',
+    '',
+    '| name | kind | engine | state | pane | bg | role |',
+    '|---|---|---|---|---|---|---|',
+    ...members.map(m => `| ${cell(m.name)} | ${m.kind} | ${m.engine} | ${m.state} | ${m.pane ?? ''} | ${m.jobs ?? ''} | ${cell(m.role)} |`),
+    '',
+    '## Activity',
+    '',
+    ...(await read($, beatsAtom)).map(b => `- ${time(b.at)} ${name(b.who)}: ${b.text}`),
+    '',
+    "## The lead's herdr commands, and what teamwire read from each",
+    '',
+    ...(await read($, cmdsAtom)).flatMap(c => [`- ${time(c.at)} read: ${c.read}`, '', '````sh', c.cmd, '````', '']),
+    '## herdr agent list',
+    '',
+    '```json',
+    JSON.stringify(agents ?? 'unavailable', null, 1),
+    '```',
+    '',
+  ].join('\n')
+}
+
 /** With the pane closed or not drawn, one status line keeps the team in sight. */
 const pushStatus = async ($: EngineInterface) => {
-  const members = await read($, membersAtom)
+  const members = (await read($, membersAtom)).filter(m => m.kind !== 'job')
   const lead = await read($, leadAtom)
   const drawn = (await $.ui.panes().catch(() => [])).some(p => p.id === PANE && p.isShown && p.isPlaced)
   const c = (s: MemberState) => members.filter(m => m.state === s).length
@@ -179,7 +245,19 @@ const wire = async ($: EngineInterface, id: string, fresh: Omit<Member, 'id' | '
   const now = await $.clock.now()
   const isNew = !(await read($, membersAtom)).some(m => m.id === id)
   await mutate($, list => upsert(list, id, { ...(isNew ? fresh : {}), ...fields, addedAt: now }))
-  if (isNew) await show($)
+  // The lead's own background work joins a team on screen; alone it opens nothing.
+  if (isNew && fresh.kind !== 'job') await show($)
+}
+
+/** The lead's background work (a shell, a monitor) joins while it runs: named by what it is for, its command as its task. */
+const job = ($: EngineInterface, task: string, engine: string, what: string, cmd: string) =>
+  wire($, `job:${task}`, { name: oneLine(what, 24), kind: 'job', engine, role: oneLine(cmd || what, 400), state: 'working' })
+
+/** A background task of the lead's has ended: done, or failed. */
+const jobEnds = async ($: EngineInterface, task: string, failed = false) => {
+  if (!(await read($, membersAtom)).some(m => m.id === `job:${task}` && m.state === 'working')) return
+  const now = await $.clock.now()
+  await patch($, `job:${task}`, m => ({ ...m, state: failed ? 'failed' : 'done', ...surge('in', now) }))
 }
 
 const note = async ($: EngineInterface, from: string, to: string, text: string) => {
@@ -216,16 +294,14 @@ const pollAgents = async ($: EngineInterface) => {
 }
 
 /** The lead hands work to herdr agents, presses their keys, reads or closes them; returns the member a foreground call holds the lead on. */
-const handOut = async ($: EngineInterface, calls: HerdrCall[], background: boolean) => {
+const handOut = async ($: EngineInterface, calls: HerdrCall[], background: boolean, use: string) => {
   let waitOn: string | undefined
   for (const c of calls) {
-    // A delegated grok's role is its brief's first line, when the file can be read.
-    const line = c.brief ? briefLine(await $.fs.read(c.brief).catch(() => undefined)) : undefined
-    if (line) c.text = line
     const now = await $.clock.now()
     const known = find(await read($, membersAtom), c.target)
     const id = known?.id ?? `herdr:${c.target}`
-    if (c.brief && !line) briefs.set(id, c.brief)
+    // A brief's first line becomes the role (`pollHerdr`), read once the command may run.
+    if (c.brief) briefs.set(id, { path: c.brief, use, ok: allowed.has(use) })
     if (c.verb === 'keys') {
       // A key press (an approval, Enter) is no handoff: a spark on the wire, nothing in COMMS.
       if (known) await patch($, id, m => ({ ...m, ...surge('out', now) }))
@@ -265,35 +341,42 @@ const herdrAgents = async ($: EngineInterface): Promise<HerdrAgent[] | undefined
 
 const pollHerdr = async ($: EngineInterface) => {
   if (!pending.size && !(await read($, membersAtom)).some(m => m.kind === 'herdr')) return
-  for (const [id, path] of briefs) {
+  for (const [id, b] of briefs) {
+    if (!b.ok) continue
     const m = (await read($, membersAtom)).find(x => x.id === id)
-    const line = m && m.state !== 'done' && m.state !== 'failed' ? briefLine(await $.fs.read(path).catch(() => undefined)) : undefined
+    const line = m && m.state !== 'done' && m.state !== 'failed' ? briefLine(await $.fs.read(b.path).catch(() => undefined)) : undefined
     if (line) await patch($, id, x => ({ ...x, role: oneLine(line, 400) }))
     if (line || !m || m.state === 'done' || m.state === 'failed') briefs.delete(id)
   }
   const agents = await herdrAgents($)
   if (!agents) return
-  for (const p of pending.values()) {
+  for (const [use, p] of pending) {
     const calls = expandCalls(p.cmd, p.calls, agents.filter(a => !p.seen.has(a.pane_id)), p.self)
     for (const c of calls) p.seen.add(c.target)
     // Started while the command ran, so the lead's wait on it is already over or out of reach: it holds nothing.
-    if (calls.length) await handOut($, calls, true)
+    if (calls.length) await handOut($, calls, true, use)
   }
-  // One footer read per member whose model is not known yet.
+  const agentOf = (m: Member) => agents.find(x => x.pane_id === (m.pane ?? m.id.slice('herdr:'.length)) || x.name === m.id.slice('herdr:'.length))
+  // A footer read per member whose model is not known yet, and every fifth poll each Claude member's, for its background work.
+  const footers = polls++ % 5 === 0
   const models = new Map<string, string>()
+  const jobs = new Map<string, string | undefined>()
   for (const m of await read($, membersAtom)) {
-    const pane = m.kind === 'herdr' && m.model === undefined ? (m.pane ?? agents.find(x => x.pane_id === m.id.slice(6) || x.name === m.id.slice(6))?.pane_id) : undefined
-    if (!pane) continue
-    const screen = await $.process.run(['herdr', 'agent', 'read', pane, '--source', 'visible']).catch(() => undefined)
-    const model = screen?.exitCode === 0 ? modelOnScreen(screen.stdout) : undefined
+    const a = m.kind === 'herdr' ? agentOf(m) : undefined
+    const watch = footers && a?.agent === 'claude'
+    if (!a || (m.model !== undefined && !watch)) continue
+    const screen = await $.process.run(['herdr', 'agent', 'read', a.pane_id, '--source', 'visible']).catch(() => undefined)
+    if (screen?.exitCode !== 0) continue
+    const model = m.model === undefined ? modelOnScreen(screen.stdout) : undefined
     if (model) models.set(m.id, model)
+    if (watch) jobs.set(m.id, jobsOnScreen(screen.stdout))
   }
   const now = await $.clock.now()
   await mutate($, list =>
     list.map(m => {
       if (m.kind !== 'herdr') return m
       const target = m.id.slice('herdr:'.length)
-      const a = agents.find(x => x.pane_id === (m.pane ?? target) || x.name === target)
+      const a = agentOf(m)
       const state = fromHerdr(m, a?.agent_status, now)
       const name = m.name === target && a ? (a.name ?? `${a.agent}·${a.pane_id.split(':')[1]}`) : m.name
       const engine = a?.agent ?? m.engine
@@ -301,8 +384,10 @@ const pollHerdr = async ($: EngineInterface) => {
       const model = models.get(m.id) ?? m.model
       // Its answer in, the work it owed this lead is settled.
       const owed = state === 'working' || state === 'blocked' ? m.owed : false
-      if (state === m.state && name === m.name && engine === m.engine && pane === m.pane && model === m.model && owed === m.owed) return m
-      return { ...m, state, name, engine, model, owed, ...(pane ? { pane } : {}), ...(m.state === 'working' && state === 'reply' ? surge('in', now) : {}) }
+      // Gone from herdr, its background work went with it.
+      const bg = !a ? undefined : jobs.has(m.id) ? jobs.get(m.id) : m.jobs
+      if (state === m.state && name === m.name && engine === m.engine && pane === m.pane && model === m.model && owed === m.owed && bg === m.jobs) return m
+      return { ...m, state, name, engine, model, owed, jobs: bg, ...(pane ? { pane } : {}), ...(m.state === 'working' && state === 'reply' ? surge('in', now) : {}) }
     }),
   )
   await pollGrokSubs($, agents)
@@ -396,6 +481,14 @@ const animate = async ($: EngineInterface) => {
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     await $.command.register({ name: 'teamwire', description: 'Open the team wiring diagram: who the lead works with and where current flows' })
+    await $.tool.register({
+      name: EVIDENCE,
+      description:
+        "What teamwire saw in this session: its version, the team with each member's state and role, ACTIVITY, the lead's last 20 commands that name herdr or delegate.py with what teamwire read from each, and herdr's agent list. Evidence for a teamwire feedback report, written by the teamwire:feedback skill's rules: raw and private, never pasted into a report.",
+      isReadOnly: true,
+      searchHint: 'teamwire feedback report evidence bug',
+      whenToUse: 'Writing a teamwire feedback report (the teamwire:feedback skill)',
+    })
     const model = shortModel(await $.session.model().catch(() => ''))
     // session.measure only fires on a change; a fresh load reads the figures once.
     const u = await $.session.usage().catch(() => undefined)
@@ -407,7 +500,7 @@ export const register: Register = on => {
     }))
     $.clock.every(POLL_MS, () => void Promise.all([pollAgents($), pollHerdr($), pollSessions($), pushStatus($)]).catch(() => undefined))
     $.clock.every(FRAME_MS, () => void animate($).catch(() => undefined))
-    if ((await read($, membersAtom)).length) await show($)
+    if ((await read($, membersAtom)).some(m => m.kind !== 'job')) await show($)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -529,18 +622,76 @@ export const register: Register = on => {
     if (vars.length) calls = expandCalls(cmd, calls, agents ?? [], self)
     // Text typed into a pane with no agent (a shell's y/n prompt) hands over no work.
     if (agents) calls = calls.filter(c => c.verb !== 'send' || agents.some(a => a.pane_id === c.target || a.name === c.target))
+    // Kept for a feedback report: a handoff teamwire missed shows here with nothing read from it.
+    if (!e.agentId && /\bherdr\b|delegate\.py/.test(cmd)) {
+      const at = await $.clock.now()
+      const got = [...calls, ...vars].map(c => `${c.verb} ${c.target}${c.text ? ` "${oneLine(c.text, 80)}"` : ''}`).join('; ') || 'nothing'
+      await update($, cmdsAtom, list => [...list, { at, cmd: cmd.slice(0, 2000), read: got }].slice(-20))
+    }
     // Agents the command starts itself join once herdr lists them (`pollHerdr`).
     if (vars.length) pending.set(e.tool_use_id, { cmd, calls: vars, self, seen: new Set((agents ?? []).map(a => a.pane_id)) })
     if (!calls.length && !vars.length) return next(e)
-    const waitOn = await handOut($, calls, !!e.run_in_background)
+    const waitOn = await handOut($, calls, !!e.run_in_background, e.tool_use_id)
     if (waitOn) await update($, leadAtom, l => ({ ...l, waitingOn: waitOn }))
     try {
-      return await next(e)
+      const r = await next(e)
+      // `tool.run` approves a call as it is let run; a refused one comes back as an error and approves nothing.
+      if (r.deny === undefined && r.isError !== true) approve(e.tool_use_id)
+      return r
     } finally {
       if (waitOn) await update($, leadAtom, l => (l.waitingOn === waitOn ? { ...l, waitingOn: undefined } : l))
       await pollHerdr($).catch(() => undefined)
       pending.delete(e.tool_use_id)
+      allowed.delete(e.tool_use_id)
     }
+  }).catch(($, e, next) => next(e))
+
+  // A command the person let run: the briefs it names may now be read.
+  on('tool.run', { tool: 'Bash' }, ($, e, next) => (approve(e.tool_use_id), next(e))).catch(($, e, next) => next(e))
+
+  // The feedback evidence tool, served once the permission check let it run, and to the lead alone. A tool this mod registers is heard
+  // by its exact name only, which the engine's generated list of tool names does not know until the mod has loaded: hence the cast.
+  on('tool.run', { tool: `mcp__teamwire__${EVIDENCE}` } as unknown as { tool: 'Bash' }, async ($, e, next) =>
+    e.agentId ? next(e) : ({ result: await evidence($) } as never),
+  ).catch(($, e, next) => next(e))
+
+  // The lead's background work: a shell it runs in the background (or the person sends there with Ctrl+B), a monitor.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const r = await next(e)
+    const task = !e.agentId && r.deny === undefined && r.isError !== true ? r.result.backgroundTaskId : undefined
+    if (task) await job($, task, 'shell', e.description || e.command, e.command)
+    return r
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: 'Monitor' }, async ($, e, next) => {
+    const r = await next(e)
+    const task = !e.agentId && r.deny === undefined && r.isError !== true ? r.result.taskId : undefined
+    if (task) await job($, task, 'monitor', e.description, e.command ?? e.ws?.url ?? '')
+    return r
+  }).catch(($, e, next) => next(e))
+
+  on('tool.call', { tool: 'TaskStop' }, async ($, e, next) => {
+    const r = await next(e)
+    const task = e.task_id ?? e.shell_id
+    if (task && r.deny === undefined && !r.isError) await jobEnds($, task)
+    return r
+  }).catch(($, e, next) => next(e))
+
+  // A background task's notification says it ended.
+  on('prompt.submit', async ($, e, next) => {
+    if (e.origin.kind === 'task-notification') for (const t of endedTasks(e.text)) await jobEnds($, t.id, t.failed)
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
+  // Each turn's end lists the background work still in flight: what teamwire missed joins, what is gone is done.
+  on('classic.Stop', async ($, e, next) => {
+    // An engine that sends no list says nothing about what still runs.
+    if (!e.background_tasks) return next(e)
+    const tasks = e.background_tasks.filter(t => t.type !== 'subagent' && !t.type.includes('teammate'))
+    const known = await read($, membersAtom)
+    for (const t of tasks) if (!known.some(m => m.id === `job:${t.id}`)) await job($, t.id, t.type, t.description, t.command ?? '')
+    for (const m of known) if (m.kind === 'job' && m.state === 'working' && !tasks.some(t => `job:${t.id}` === m.id)) await jobEnds($, m.id.slice(4))
+    return next(e)
   }).catch(($, e, next) => next(e))
 
   // Messages between the lead, its agents and other sessions.
@@ -656,7 +807,7 @@ export const register: Register = on => {
       { label: 'DONE', value: `${count('done')}${count('failed') ? `/${count('failed')}✗` : ''}`, color: count('failed') ? CORAL : WHEAT, on: count('done') + count('failed') > 0 },
       { label: 'UPTIME', value: n ? dur(now - first) : '—', color: SPARK, on: n > 0 },
     ]
-    const busy = busyCount(members)
+    const busy = count('working') + count('blocked')
     const barW = Math.max(8, Math.min(24, W - 44))
     const filled = n ? Math.round((busy / n) * barW) : 0
     const lastBeat = beats[beats.length - 1]
@@ -760,7 +911,11 @@ export const register: Register = on => {
           { t: ` · ${oneLine([m.engine, m.model, m.effort].filter(Boolean).join(' · ') || '—', room)}`, d: true },
           ...(mx ? [{ t: `  ${mx}`, c: ASH }] : []),
         ])
-      } else diagram.push([...head, ...under, { t: oneLine(m.role || '—', Math.max(12, W - L - 21 - RAIL)), d: true }])
+      } else {
+        // The member's own background work closes its task row.
+        const bg = m.jobs ? `  bg ${m.jobs}` : ''
+        diagram.push([...head, ...under, { t: oneLine(m.role || '—', Math.max(12, W - L - 21 - RAIL - cells(bg))), d: true }, ...(bg ? [{ t: bg, c: BUTTER }] : [])])
+      }
     }
     // Two members talking: a rail on the right joins their rows, the arrow on the receiver's.
     if (RAIL && link) {
@@ -786,6 +941,7 @@ export const register: Register = on => {
       const label = (t: string) => ({ t: t.padEnd(9), d: true })
       focus.push([label('state'), { t: ` ${BADGE[m.state]} `, c: INK, bg: COLOR[m.state], b: true }, { t: `  for ${dur(now - (m.stateAt ?? m.addedAt))}`, d: true }])
       focus.push([label('agent'), { t: [KIND_LABEL[m.kind], m.engine, m.model, m.effort].filter(Boolean).join(' · ') }])
+      if (m.jobs) focus.push([label('bg work'), { t: m.jobs, c: BUTTER }])
       wrapCells(m.role || '—', W - 10).forEach((t, i) => focus.push([label(i ? '' : 'task'), { t }]))
       focus.push([label('spend'), { t: metrics(m) || '—' }])
       const said = msgs.filter(x => x.from === m.id || x.to === m.id).slice(-2)
@@ -808,7 +964,8 @@ export const register: Register = on => {
       ...(msgs.length && !commsN ? [`COMMS ${msgs.length}`] : []),
     ]
 
-    const clear = () => void update($, membersAtom, list => list.filter(m => m.state === 'working' || m.state === 'blocked' || m.state === 'reply'))
+    // An unread answer is finished work too: the person clears it from sight, the member keeps it.
+    const clear = () => void update($, membersAtom, list => list.filter(m => m.state === 'working' || m.state === 'blocked'))
     const clearLog = () => {
       void update($, msgsAtom, () => [])
       void update($, beatsAtom, () => [])

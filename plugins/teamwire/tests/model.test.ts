@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Member } from '../types'
-import { launchPrompt, briefLine, busyCount, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
+import { launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
 
 test('herdrCalls finds who the lead talks to, through quotes, options and chains', async () => {
   expect(herdrCalls(`herdr agent prompt wN:p2 "Review the diff; report \\"only\\" bugs" --wait --timeout 120000`)).toEqual([
@@ -277,4 +277,21 @@ test('a row never runs past the pane: the span at the edge is clipped, the rest 
   expect(cells(fit.map(s => s.t).join(''))).toBe(40)
   expect(fitRow([{ t: 'ab' }, { t: 'grok·p2', pick: true }, { t: 'x' }], 10, 4).map(s => s.t)).toEqual(['ab', 'grok'.slice(0, 3) + '…'])
   expect(fitRow(row, 200)).toEqual(row)
+})
+
+test("background work: a Claude footer's counts, the notifications that end a task, a brief read from a file", async () => {
+  expect(jobsOnScreen('reply\n  ▸ ~/repo   ◆ main\n  ⏵⏵ bypass permissions on · 1 shell, 1 monitor · esc to interrupt · ↓ to manage\n')).toBe('1 shell, 1 monitor')
+  expect(jobsOnScreen('  ⏵⏵ bypass permissions on · 2 shells · ← 3 agents · ↓ to manage')).toBe('2 shells, 3 agents')
+  expect(jobsOnScreen('ran 1 shell command\n\n  ⏵⏵ bypass permissions on (shift+tab to cycle)')).toBeUndefined()
+  const n = (id: string, rest: string) => `<task-notification>\n<task-id>${id}</task-id>\n<tool-use-id>t</tool-use-id>\n${rest}\n</task-notification>`
+  // A monitor's event carries no ending status; it must not borrow the next notification's.
+  expect(endedTasks(`${n('m1', '<event>ERROR x</event>')}\n${n('b1', '<status>completed</status>')}`)).toEqual([{ id: 'b1', failed: false }])
+  expect(endedTasks(n('b2', '<status>failed</status><summary>exit code 1</summary>'))).toEqual([{ id: 'b2', failed: true }])
+  expect(herdrCalls(`S=/tmp/x; herdr agent prompt aez3806-spec3 "$(cat "$S/spec3.md")" 2>/dev/null`)).toEqual([
+    { verb: 'prompt', target: 'aez3806-spec3', text: '$(cat /tmp/x/spec3.md)', brief: '/tmp/x/spec3.md', wait: false },
+  ])
+  // A path the shell fills at runtime is no brief to read.
+  expect(herdrCalls(`herdr agent prompt x "$(cat $D/b.md)"`)[0]?.brief).toBeUndefined()
+  // The lead's own background work neither keeps the team busy nor stands it down.
+  expect(busyCount([member({ kind: 'job', state: 'working' }), member({ state: 'reply' })])).toBe(0)
 })

@@ -111,7 +111,9 @@ export function herdrCalls(cmd: string): HerdrCall[] {
     const text = fill(pos.slice(1).join(' '), vars)
     // Typed into a shell, a command line that starts an agent with its task hands that task over.
     const task = verb === 'send' ? launchPrompt(text) : undefined
-    if (pos[0]) calls.push({ verb: task ? 'prompt' : verb, target: pos[0], ...(verb === 'prompt' || verb === 'send' ? { text: task ?? text } : {}), wait })
+    // A message read from a file (`"$(cat brief.md)"`): the file's first line is the role.
+    const brief = /^\$\((?:cat|<)\s+([^\s$)]+)\s*\)$/.exec(task ?? text)?.[1]
+    if (pos[0]) calls.push({ verb: task ? 'prompt' : verb, target: pos[0], ...(verb === 'prompt' || verb === 'send' ? { text: task ?? text } : {}), ...(brief ? { brief } : {}), wait })
   }
   return calls
 }
@@ -341,6 +343,25 @@ export function modelOnScreen(screen: string): string | undefined {
   return m?.[1]
 }
 
+/**
+ * The background work Claude Code's footer counts (`1 shell, 1 monitor`, `← 2 agents`), as one line; undefined when none.
+ * shortcut: reads the footer's words as they are today; a reworded footer shows nothing rather than something wrong.
+ */
+export function jobsOnScreen(screen: string): string | undefined {
+  // Only the footer's own line, which offers `↓ to manage` while anything runs: a reply above may say "1 shell" too.
+  const tail = screen.split('\n').filter(l => l.trim()).slice(-4).filter(l => l.includes('to manage')).join('\n')
+  const counts = [...tail.matchAll(/(?<![\w-])(\d+) (shell|monitor|agent|workflow)s?\b/g)].map(m => `${m[1]} ${m[2]}${m[1] === '1' ? '' : 's'}`)
+  return counts.length ? counts.join(', ') : undefined
+}
+
+/** Background tasks a notification says have ended (`<task-id>…</task-id> … <status>completed</status>`), one per task. */
+export const endedTasks = (text: string) =>
+  text.split('<task-notification>').flatMap(n => {
+    const id = /<task-id>([^<]+)<\/task-id>/.exec(n)?.[1]?.trim()
+    const status = /<status>([^<]+)<\/status>/.exec(n)?.[1]?.trim()
+    return id && status && /^(completed|failed|killed|stopped)$/.test(status) ? [{ id, failed: status === 'failed' }] : []
+  })
+
 /** A Claude model id as a short label: `claude-haiku-5-5` → `haiku 5.5`. */
 export const shortModel = (m: string) => m.replace(/^claude-/, '').replace(/\[.*\]$/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2')
 
@@ -484,7 +505,7 @@ export const surge = (dir: Dir, now: number) => ({ burst: { dir, until: now + BU
 export const find = (list: Member[], ref: string) =>
   list.find(m => m.id === ref || m.name === ref || m.id === `herdr:${ref}` || m.pane === ref || m.id === `peer:${ref}`)
 
-export const KIND_LABEL: Record<Member['kind'], string> = { subagent: 'subagent', teammate: 'teammate', herdr: 'herdr', peer: 'session' }
+export const KIND_LABEL: Record<Member['kind'], string> = { subagent: 'subagent', teammate: 'teammate', herdr: 'herdr', peer: 'session', job: 'background' }
 
 /** A duration as people say it: `8s`, `1m 20s`, `2h 5m`. */
 export const dur = (ms: number) => {
@@ -529,7 +550,8 @@ export function chronicle(before: Member[], after: Member[], now: number, msgs: 
 }
 
 /** Members holding work: running, or stopped on a question. */
-export const busyCount = (list: Member[]) => list.filter(m => m.state === 'working' || m.state === 'blocked').length
+// The lead's own background work is not the team: it neither keeps the team busy nor stands it down.
+export const busyCount = (list: Member[]) => list.filter(m => m.kind !== 'job' && (m.state === 'working' || m.state === 'blocked')).length
 
 /**
  * The fan of wires out of the lead: member k sits on row 1 + 3k (its two info rows below) and, when `branch[k]` is not false,

@@ -20,6 +20,8 @@
 - **COMMS**: 最近の指示とメッセージ。`送り手 → 受け手`、1 行目、経過時間。
 - **通知**: メンバーが承認や回答を待つとトーストとデスクトップ通知（設定した通知チャネル）、回答の準備ができたとき・失敗したとき・チームの作業が終わったときにトースト。
 - **ステータスライン**: ペインを閉じているか描画されていないとき、プロンプトの下に 1 行で要約します。`◆ team 2 working · 1 reply · ctx 38% · /teamwire`
+- **バックグラウンド作業**: リードがバックグラウンドで動かすシェルとモニターは、リードから専用の線で `background · shell` / `background · monitor` としてつながります。名前は何のための作業か（description）、担当は実行したコマンドで、終わると `DONE`（失敗で終わると `FAILED`）になります。これだけではペインを開いたり通知したりしません。herdr の Claude メンバーは、自分のバックグラウンド作業を担当行の末尾に表示します（`bg 1 shell, 1 monitor`）。
+- **フィードバック**: リードに「teamwire のフィードバックを送って: …」と頼むか `/teamwire:feedback` を実行すると、エージェントが teamwire の見たもの（ツール `feedback_evidence`: メンバー、ACTIVITY、リードが herdr を呼んだ直近 20 件のコマンドとそれぞれから読んだもの）を読み、[devicki/dev-toolkit](https://github.com/devicki/dev-toolkit/issues?q=label%3Ateamwire-feedback) に `teamwire-feedback` ラベルで GitHub issue を書きます。issue には teamwire の修正に役立つものだけが入ります。バージョン、症状、名前・パス・作業内容をすべてプレースホルダーに置き換えたコマンドの形で、どのプロジェクトや会社の仕事かは書きません。下書きを読んで承認したときだけ投稿されます。このリポジトリは公開です。
 - **状態**: `WORKING`、`REPLY READY`（終わったがまだ読まれていない）、`NEEDS YOU`（承認や質問を待っている。サブエージェントのツール呼び出しが承認待ちの場合を含む）、`IDLE`、`DONE`、`FAILED`。
 
 メンバーの種類ごとに線の形が違います。
@@ -30,6 +32,7 @@
 | teammate（agent teams） | `═══` 暗め | `═══` 明るめ |
 | herdr（codex、grok など） | `───` | `━━━` |
 | session（ほかの Claude セッション） | `┈┈┈` | `┉┉┉` |
+| background（リードのシェル、モニター） | `╌╌╌` | `╍╍╍` |
 
 ## データの出どころ
 
@@ -37,8 +40,9 @@
 |---|---|---|
 | サブエージェント、チームメイト | `agent.spawn`、`$.agent.list()`、`session.send` / `session.receive`。モデルと effort は毎回のモデルリクエスト（`turn.step`）、承認待ちは `tool.check`、ツール呼び出し数とトークンは `tool.call` / `turn.complete` から | なし |
 | リード | `session.measure`（コンテキストウィンドウ、費用）、`turn.start` / `turn.complete` | なし |
+| リードのバックグラウンド作業 | バックグラウンドで実行した（または Ctrl+B で移した）Bash 呼び出しと Monitor 呼び出し。終わりは作業の通知、`TaskStop`、またはターンの終わりに届く実行中作業の一覧（`classic.Stop`）から消えたとき | なし |
 | ほかの Claude セッション | リードの SendMessage（`session.send`）。状態は 2 秒ごとに各セッションの状態ファイル（`~/.claude/sessions/*.json`、読むだけ）から: 作業中、承認・質問待ち、待機、終了 | なし |
-| herdr ペインの CLI エージェント | リードが実行した `herdr agent prompt / send-keys / read / wait`、または dstack の `delegate.py run / wait / close`。状態は 2 秒ごとに `herdr agent list`、モデルはエージェント画面のフッターから一度だけ読み取り。grok が自分で呼んだサブエージェントは grok のセッションファイル（`~/.grok/sessions/…/subagents/*/meta.json`）から読んで、その grok の下にぶら下げる。セッション ID は herdr の grok 連携が知らせる | [herdr](https://herdr.dev) |
+| herdr ペインの CLI エージェント | リードが実行した `herdr agent prompt / send-keys / read / wait`、または dstack の `delegate.py run / wait / close`。状態は 2 秒ごとに `herdr agent list`、モデルはエージェント画面のフッターから一度だけ読み取り、Claude メンバーのバックグラウンド作業は同じフッターから 10 秒ごとに読み取り。grok が自分で呼んだサブエージェントは grok のセッションファイル（`~/.grok/sessions/…/subagents/*/meta.json`）から読んで、その grok の下にぶら下げる。セッション ID は herdr の grok 連携が知らせる | [herdr](https://herdr.dev) |
 
 herdr がなくても、外部の CLI エージェント以外はすべて動きます。
 
@@ -53,8 +57,8 @@ herdr がなくても、外部の CLI エージェント以外はすべて動き
 
 ## 知っておくこと
 
-- **トークンを使いません。** フックは Claude Code の中だけで動き、プロンプトや会話に何も加えません。コストはローカルの資源だけです。herdr のメンバーがいる間は 2 秒ごとに `herdr agent list` を 1 回、電流が流れているか誰かが作業している間は 1 秒に約 7 回の再描画。
-- キー（`c`、`l`、`1`〜`9`）はペインにフォーカスがあるときに効きます。ペインをクリックするか ctrl+x tab。
+- **トークンを使いません。** フックは Claude Code の中だけで動き、プロンプトや会話に何も加えません。コストはローカルの資源だけです。herdr のメンバーがいる間は 2 秒ごとに `herdr agent list` を 1 回、Claude メンバーごとに 10 秒に 1 回の画面下部の読み取り、電流が流れているか誰かが作業している間は 1 秒に約 7 回の再描画。
+- キー（`c`、`l`、`1`〜`9`）はペインにフォーカスがあるときに効きます。ペインをクリックするか ctrl+x tab。`c` は作業中かあなたを待っているメンバーだけを残して消します。未読の回答も消します。
 - ペインが自動で開くのはターミナルの幅が 144 桁以上のときだけです（一度自分で開いた後は 110 桁）。
 - ペインの高さが足りないときは、ダッシュボードと配線図を残し、COMMS、ACTIVITY、FOCUS の順に省きます。省いたセクションはキーの横の 1 行に表示します（`+ ACTIVITY 6 · COMMS 3 hidden`）。ペインを高くすると表示されます。長い文はペインの端で `…` で切り、任された作業の全文は FOCUS で見られます。
 - mod は Claude Code の中でユーザー権限で動きます。サンドボックスはありません。teamwire が実行するコマンドは `herdr` だけで、ファイルは書きません。読むファイルは、ほかのセッションの状態ファイル、dstack 委任の brief ファイル、grok のサブエージェント記録だけです。
