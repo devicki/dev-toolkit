@@ -182,7 +182,8 @@ test('another Claude session moves with its own status file: working, needs you,
   expect(await drawn()).toContain(' IDLE ')
   file = undefined // the session ended
   await send('Bye')
-  expect(await drawn()).toContain(' DONE ')
+  // Finished, it folds into the tail of the fan.
+  expect(await drawn()).toContain('c clears')
 })
 
 test('a short pane says which sections it had no room for', async ($, on) => {
@@ -453,8 +454,9 @@ test("the lead's background shell and monitor join while they run, and end by no
   await $.prompt.submit({ text: '<task-notification>\n<task-id>b1</task-id>\n<status>failed</status>\n</task-notification>', origin: { kind: 'task-notification' } } as never)
   await $.tool.call({ tool: 'TaskStop', task_id: 'm1' } as never)
   drawn = await draw()
-  expect(drawn).toContain(' FAILED ')
-  expect(drawn).toContain(' DONE ')
+  // Finished, both fold into the fan's tail: failed first by time, each with its mark.
+  expect(drawn).toContain('× Rerun the')
+  expect(drawn).toContain('✓ CI errors')
   expect(drawn).not.toContain(' WORKING ')
 
   // A turn's end: a shell teamwire never saw start joins; at the next, gone from the list, it is done.
@@ -646,7 +648,7 @@ test("a workflow's agent ends at its own turn's end; a foreground agent sent to 
 
   const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
   const rows = flat((await ui.drawn()) as Node)
-  expect(rows).toMatch(/wf step\s+DONE/)
+  expect(rows).toContain('✓ wf step')
   expect(rows).toMatch(/reviewer\s+WORKING/)
   await ui.unmount()
 })
@@ -682,5 +684,32 @@ test("each herdr member shows the permission mode it runs in: launch flags for a
   expect(rows).toMatch(/herdr · codex · bypass/)
   expect(rows).toMatch(/herdr · claude · accept edits/)
   expect(rows).not.toContain('SECRET')
+  await ui.unmount()
+})
+
+test('a working agent silent past five minutes reads quiet; the rows go by urgency, NEEDS YOU first', async ($, on) => {
+  let t = NOW
+  let id = 0
+  on('clock.now', () => ({ value: t }) as never)
+  on('clock.every', () => ({ value: undefined }) as never)
+  on('clock.sleep', () => ({ value: undefined }) as never)
+  on('ui.open', () => ({ value: { isPlaced: true } }) as never)
+  on('ui.toast', () => ({ value: undefined }) as never)
+  on('ui.notify', () => ({ value: { isSent: true, channel: 'terminal' } }) as never)
+  on('agent.spawn', () => ({ model: 'claude-haiku-5-5', agentId: ++id === 1 ? 'a1' : 'a2' }) as never)
+  on('tool.check', () => ({ decision: 'ask' }) as never)
+  on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
+
+  await $.agent.spawn({ prompt: 'write the tests', description: 'tester', subagentType: 'general-purpose', background: true, tool_use_id: 't1' } as never)
+  await $.agent.spawn({ prompt: 'deploy it', description: 'deployer', subagentType: 'general-purpose', background: true, tool_use_id: 't2' } as never)
+  await $.tool.call({ tool: 'Bash', command: 'ls', agentId: 'a1' } as never)
+  await $.tool.check({ tool: 'Bash', input: { command: 'rm -rf build' }, agentId: 'a2', tool_use_id: 'u1', approver: 'person' } as never)
+  await new Promise(r => (globalThis as unknown as { setTimeout: (f: (v?: unknown) => void, ms: number) => void }).setTimeout(r, 10))
+  t += 6 * 60_000
+  const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
+  const rows = flat((await ui.drawn()) as Node)
+  expect(rows).toContain('quiet 6m')
+  // The member that needs the person comes first, though it joined second.
+  expect(rows.indexOf('deployer')).toBeLessThan(rows.indexOf('tester'))
   await ui.unmount()
 })

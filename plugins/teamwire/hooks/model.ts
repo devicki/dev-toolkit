@@ -662,8 +662,9 @@ export const busyCount = (list: Member[]) => list.filter(m => m.kind !== 'job' &
  * branches off a rounded trunk; the lead's connector meets the trunk midway, so the lead sits at the centre of its team.
  * A member's own child (`branch[k] === false`) hangs off its parent instead, and the trunk passes it by.
  */
-export function fanout(n: number, branch: boolean[] = []): { lead: number; rows: number; trunk: (r: number) => string } {
-  const ks = [...Array(n).keys()].filter(k => branch[k] !== false)
+export function fanout(n: number, branch: boolean[] = [], tail = false): { lead: number; rows: number; trunk: (r: number) => string } {
+  // `tail`: one more branch after the members, a single row (the finished, folded into one line).
+  const ks = [...[...Array(n).keys()].filter(k => branch[k] !== false), ...(tail ? [n] : [])]
   const first = 1 + 3 * (ks[0] ?? 0)
   const last = 1 + 3 * (ks[ks.length - 1] ?? 0)
   const lead = Math.round((first + last) / 2)
@@ -677,13 +678,41 @@ export function fanout(n: number, branch: boolean[] = []): { lead: number; rows:
     return branch ? '├' : '│'
   }
   // The lead's box spans lead-1 … lead+3: frame, name, model, context gauge, frame.
-  return { lead, rows: Math.max(3 * n + 1, lead + 4), trunk }
+  return { lead, rows: Math.max(3 * n + 1 + (tail ? 1 : 0), lead + 4), trunk }
 }
 
 /** A gauge of `w` cells for a fraction, and the colour it reads in: calm, filling, nearly full. */
 export const gauge = (pct: number, w: number) => {
   const f = Math.max(0, Math.min(w, Math.round((pct / 100) * w)))
   return { on: '▰'.repeat(f), off: '▱'.repeat(w - f), level: pct >= 85 ? 'full' : pct >= 60 ? 'filling' : 'calm' } as const
+}
+
+const RANK: Record<MemberState, number> = { blocked: 0, working: 1, reply: 2, idle: 3, done: 4, failed: 4 }
+
+/** The roster as a person scans it: who needs them, who works, whose answer waits, who idles; then the finished, the newest first. */
+export const byUrgency = (list: Member[]) =>
+  [...list].sort((a, b) => RANK[a.state] - RANK[b.state] || (RANK[a.state] === 4 ? (b.stateAt ?? b.addedAt) - (a.stateAt ?? a.addedAt) : a.addedAt - b.addedAt))
+
+/** A finished member leaves the roster after this long; the lead's own background work sooner. */
+export const FINISHED_MS = 10 * 60_000
+export const JOB_FINISHED_MS = 2 * 60_000
+/** A working agent with no sign of life this long reads `quiet`. */
+export const QUIET_MS = 5 * 60_000
+
+/** The finished members whose time on screen is over: not the one in FOCUS, nor a parent whose child still works. */
+export const finishedToDrop = (list: Member[], now: number, focused: string) =>
+  list.filter(
+    m =>
+      (m.state === 'done' || m.state === 'failed') &&
+      m.id !== focused &&
+      now - (m.stateAt ?? m.addedAt) > (m.kind === 'job' ? JOB_FINISHED_MS : FINISHED_MS) &&
+      !list.some(c => c.parent === m.id && c.state !== 'done' && c.state !== 'failed'),
+  )
+
+/** An agent's progress as the engine sums it up, when it says more than its description and the task it was handed. */
+export const progressOf = (label: string | undefined, description: string, role: string) => {
+  const said = label ? oneLine(label, 400) : ''
+  return said && said !== description && said !== role ? said : undefined
 }
 
 /** Token counts as people read them: `840`, `42k`, `1.2M`. */

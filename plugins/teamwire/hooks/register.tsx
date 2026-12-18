@@ -27,6 +27,10 @@ import {
   isStale,
   jobsOnScreen,
   oneShotAt,
+  byUrgency,
+  finishedToDrop,
+  progressOf,
+  QUIET_MS,
   modeOfArgs,
   modeOnScreen,
   modeWord,
@@ -139,6 +143,8 @@ const asks = new Map<string, { id: string; shown: boolean }>()
 const misses = new Map<string, number>()
 // Footer reads that found no model, per member: after five the model stays unknown.
 const tries = new Map<string, number>()
+// Names of members that left the roster, so ACTIVITY and COMMS still read them by name.
+const formerNames = new Map<string, string>()
 // The process each member's launch mode was read from (member id → pid): read again only when the pane runs another.
 const launched = new Map<string, number>()
 // The lead's Bash calls that hand work to herdr agents, by tool_use_id: handed out once the call may run (`tool.run`).
@@ -372,6 +378,12 @@ const note = async ($: EngineInterface, from: string, to: string, text: string) 
   await update($, msgsAtom, list => [...list, { at, from, to, text: oneLine(text, 400) }].slice(-20))
 }
 
+/** A member showed a sign of life now. */
+const touch = async ($: EngineInterface, id: string) => {
+  const at = await $.clock.now()
+  await update($, membersAtom, list => (list.some(m => m.id === id) ? list.map(m => (m.id === id ? { ...m, lastAt: at } : m)) : list))
+}
+
 /** What a model request says the loop runs on: the truth for subagents, whose spawn only names an alias. */
 const record = async ($: EngineInterface, agentId: string | undefined, model: string, effort: string | number | undefined) => {
   const key = `${model}|${effort ?? ''}`
@@ -387,6 +399,16 @@ const record = async ($: EngineInterface, agentId: string | undefined, model: st
 const live = (m: Member) => m.state !== 'done' && m.state !== 'failed'
 // A subagent or teammate the engine lists; a workflow's agents it never does.
 const listedKind = (m: Member) => (m.kind === 'subagent' || m.kind === 'teammate') && !m.wf && !m.parent
+
+/** Finished members leave the roster after FINISHED_MS (the lead's background work after JOB_FINISHED_MS); the one in FOCUS stays. */
+const prune = async ($: EngineInterface) => {
+  const members = await read($, membersAtom)
+  if (!members.some(m => !live(m))) return
+  const gone = finishedToDrop(members, await $.clock.now(), await read($, selectedAtom))
+  if (!gone.length) return
+  for (const m of gone) formerNames.set(m.id, m.name)
+  await update($, membersAtom, list => list.filter(m => !gone.some(g => g.id === m.id)))
+}
 
 const pollAgents = async ($: EngineInterface) => {
   const members = await read($, membersAtom)
@@ -407,8 +429,10 @@ const pollAgents = async ($: EngineInterface) => {
       // A call put to the person keeps the member at NEEDS YOU while the list still says running.
       const asked = [...asks.values()].some(x => x.id === m.id && x.shown)
       const state = asked && fromAgent(a.status) === 'working' ? 'blocked' : fromAgent(a.status)
-      if (state === m.state) return m
-      return { ...m, state, ...(m.state === 'working' && (state === 'done' || state === 'idle') ? surge('in', now) : {}) }
+      // The engine's summary of its progress, when it says more than the task it was given; new progress is a sign of life.
+      const said = progressOf(a.label, a.description, m.role)
+      if (state === m.state && said === m.now) return m
+      return { ...m, state, now: said, ...(said !== m.now ? { lastAt: now } : {}), ...(m.state === 'working' && (state === 'done' || state === 'idle') ? surge('in', now) : {}) }
     }),
   )
 }
@@ -676,7 +700,7 @@ export const register: Register = on => {
     $.clock.every(POLL_MS, () => {
       if (polling) return
       polling = true
-      void Promise.all([pollAgents($), pollHerdr($), pollSessions($), pushStatus($), ticks++ % 5 === 0 ? pollPlans($) : undefined])
+      void Promise.all([pollAgents($), pollHerdr($), pollSessions($), pushStatus($), ticks++ % 5 === 0 ? pollPlans($) : undefined, prune($)])
         .catch(() => undefined)
         .finally(() => (polling = false))
     })
@@ -707,6 +731,8 @@ export const register: Register = on => {
   // Every model request, the lead's and each agent's: which model, how much effort. Observed, never held up.
   on('turn.step', async function* ($, e, next) {
     void record($, e.agentId, e.model, e.effort).catch(() => undefined)
+    // A model request is a sign of life.
+    if (e.agentId) void touch($, e.agentId).catch(() => undefined)
     return yield* next(e)
   })
 
@@ -743,7 +769,8 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const id = e.agentId
     if (!id) return next(e)
-    await update($, membersAtom, list => (list.some(m => m.id === id) ? list.map(m => (m.id === id ? { ...m, tools: (m.tools ?? 0) + 1 } : m)) : list))
+    const at = await $.clock.now()
+    await update($, membersAtom, list => (list.some(m => m.id === id) ? list.map(m => (m.id === id ? { ...m, tools: (m.tools ?? 0) + 1, lastAt: at } : m)) : list))
     try {
       return await next(e)
     } finally {
@@ -991,14 +1018,16 @@ export const register: Register = on => {
     const { Box, Text, Button } = $.ui.resolve(e)
     const tick = await read($, tickAtom)
     const now = await $.clock.now()
-    const members = nest(await read($, membersAtom))
+    // Who needs the person first, then who works, whose answer waits, who idles; the finished after, folded into one line.
+    const members = nest(byUrgency(await read($, membersAtom)))
     const lead = await read($, leadAtom)
+    const plans = await read($, plansAtom)
     const msgs = await read($, msgsAtom)
     const beats = await read($, beatsAtom)
     const selectedId = await read($, selectedAtom)
     const selected = members.find(m => m.id === selectedId)
     const link = await read($, linkAtom)
-    const nameOf = (id: string) => (id === LEAD ? 'lead' : (members.find(m => m.id === id)?.name ?? id))
+    const nameOf = (id: string) => (id === LEAD ? 'lead' : (members.find(m => m.id === id)?.name ?? formerNames.get(id) ?? id))
 
     const W = Math.max(48, (e.props.bodyColumns || 80) - 2)
     const n = members.length
@@ -1074,15 +1103,19 @@ export const register: Register = on => {
 
     // ── Orchestration: the lead at the centre of a rounded fan, one branch per member ──
     const RAIL = link && link.until > now ? 3 : 0
-    const NW = Math.max(10, Math.min(20, W - 41 - 12))
+    const NW = Math.max(10, Math.min(24, W - 41 - 12))
     const L = Math.max(4, Math.min(22, W - 41 - NW))
     // A grok's own subagent hangs off its parent's wire; `guide` runs a line down from a parent to its next child.
     const isChild = (m: Member) => !!m.parent && members.some(p => p.id === m.parent)
+    const alive = (m: Member) => m.state !== 'done' && m.state !== 'failed'
+    // On the fan: every member still at it, and a finished child of one that is. The rest fold into the tail.
+    const rows = members.filter(m => alive(m) || (isChild(m) && alive(members.find(p => p.id === m.parent)!)))
+    const finished = members.filter(m => !rows.includes(m))
     const guide = (k: number) => {
-      const next = members[k + 1]
-      return !!next && isChild(next) && next.parent === (isChild(members[k]!) ? members[k]!.parent : members[k]!.id)
+      const next = rows[k + 1]
+      return !!next && isChild(next) && next.parent === (isChild(rows[k]!) ? rows[k]!.parent : rows[k]!.id)
     }
-    const fan = fanout(Math.max(1, n), members.map(m => !isChild(m)))
+    const fan = fanout(rows.length, rows.map(m => !isChild(m)), finished.length > 0)
     // How far a child's row sits right of its parent's: corner, a short wire, the arrow, a gap.
     const KID = 5
     const boxC = lead.busy ? GOLD : COPPER
@@ -1106,7 +1139,27 @@ export const register: Register = on => {
     for (let r = 0; r < fan.rows; r++) {
       const head: Seg[] = [...leadCol(r), { t: r === fan.lead ? '──' : '  ', c: live ? GOLD : COPPER }, { t: fan.trunk(r), c: COPPER }]
       const k = Math.floor((r - 1) / 3)
-      const m = r >= 1 && k < n ? members[k] : undefined
+      const m = r >= 1 && k < rows.length ? rows[k] : undefined
+      // The tail: the finished, newest first, each pressable for FOCUS.
+      if (!m && finished.length && r === 3 * rows.length + 1) {
+        const shownN = Math.max(1, Math.min(finished.length, Math.floor((W - L - 40) / 16)))
+        diagram.push([
+          ...head,
+          { t: '─' + '┄'.repeat(Math.max(2, L - 2)) + ' ', c: COPPER },
+          ...finished.slice(0, shownN).flatMap((f, i): Seg[] => [
+            ...(i ? [{ t: ' · ', c: COPPER }] : []),
+            { t: `${GLYPH[f.state]} `, c: COLOR[f.state] },
+            {
+              t: oneLine(f.name, 14),
+              c: selected?.id === f.id ? GOLD : COLOR[f.state],
+              u: selected?.id === f.id,
+              pick: { id: f.id, ...(rows.length + i < 9 ? { hotkey: String(rows.length + i + 1) } : {}) },
+            },
+          ]),
+          { t: `${finished.length > shownN ? ` · + ${finished.length - shownN} more` : ''} · c clears`, d: true },
+        ])
+        continue
+      }
       if (!m) {
         diagram.push(head)
         continue
@@ -1164,24 +1217,23 @@ export const register: Register = on => {
         const mx = metrics(m)
         const mode = m.mode ? ` · ${m.mode}` : ''
         const room = Math.max(8, W - L - 28 - label.length - RAIL - (mx ? cells(mx) + 2 : 0) - cells(mode))
-        diagram.push([
-          ...head,
-          ...under,
-          { t: label, c: color },
-          { t: ` · ${oneLine(about(m) || '—', room)}`, d: true },
-          ...(mode ? [{ t: mode, c: m.mode === 'bypass' ? CORAL : ASH }] : []),
-          ...(mx ? [{ t: `  ${mx}`, c: ASH }] : []),
-        ])
+        const segs: Seg[] = [...head, ...under, { t: label, c: color }, { t: ` · ${oneLine(about(m) || '—', room)}`, d: true }, ...(mode ? [{ t: mode, c: m.mode === 'bypass' ? CORAL : ASH }] : [])]
+        // Its clock and spend in one column down the pane.
+        diagram.push([...segs, ...(mx ? [{ t: ' '.repeat(Math.max(2, W - RAIL - width(segs) - cells(mx))) }, { t: mx, c: ASH }] : [])])
       } else {
-        // The member's own background work closes its task row.
-        const bg = m.jobs ? `  bg ${m.jobs}` : ''
-        diagram.push([...head, ...under, { t: oneLine(m.role || '—', Math.max(12, W - L - 21 - RAIL - cells(bg))), d: true }, ...(bg ? [{ t: bg, c: BUTTER }] : [])])
+        // What it is doing now (else what it was handed); its own background work, or a long silence, on the right.
+        const now_ = m.now && (m.state === 'working' || m.state === 'blocked') ? `now: ${m.now}` : ''
+        const quiet = m.state === 'working' && m.lastAt !== undefined && now - m.lastAt > QUIET_MS ? `quiet ${dur(now - m.lastAt)}` : ''
+        const right = [m.jobs ? `bg ${m.jobs}` : '', quiet].filter(Boolean).join('  ')
+        const task = oneLine(now_ || m.role || '—', Math.max(12, W - L - 21 - RAIL - (right ? cells(right) + 2 : 0)))
+        const segs: Seg[] = [...head, ...under, { t: task, d: !now_, c: now_ ? LINEN : undefined }]
+        diagram.push([...segs, ...(right ? [{ t: ' '.repeat(Math.max(2, W - RAIL - width(segs) - cells(right))) }, { t: right, c: quiet ? CORAL : BUTTER }] : [])])
       }
     }
     // Two members talking: a rail on the right joins their rows, the arrow on the receiver's.
     if (RAIL && link) {
-      const a = members.findIndex(m => m.id === link.from)
-      const b = members.findIndex(m => m.id === link.to)
+      const a = rows.findIndex(m => m.id === link.from)
+      const b = rows.findIndex(m => m.id === link.to)
       if (a >= 0 && b >= 0 && a !== b) {
         const [top, bottom] = [1 + 3 * Math.min(a, b), 1 + 3 * Math.max(a, b)]
         const col = W - RAIL
@@ -1202,6 +1254,7 @@ export const register: Register = on => {
       const label = (t: string) => ({ t: t.padEnd(9), d: true })
       focus.push([label('state'), { t: ` ${BADGE[m.state]} `, c: INK, bg: COLOR[m.state], b: true }, { t: `  for ${dur(now - (m.stateAt ?? m.addedAt))}`, d: true }])
       focus.push([label('agent'), { t: [KIND_LABEL[m.kind], about(m)].filter(Boolean).join(' · ') }])
+      if (m.now) wrapCells(m.now, W - 10).forEach((t, i) => focus.push([label(i ? '' : 'now'), { t, c: LINEN }]))
       if (m.mode) focus.push([label('mode'), { t: m.mode, c: m.mode === 'bypass' ? CORAL : undefined }])
       if (m.jobs) focus.push([label('bg work'), { t: m.jobs, c: BUTTER }])
       wrapCells(m.role || '—', W - 10).forEach((t, i) => focus.push([label(i ? '' : 'task'), { t }]))
@@ -1216,7 +1269,6 @@ export const register: Register = on => {
     let left = room - 1 - (roomTiles ? 7 : 2) - (fan.rows + 2) - 2
     const focusN = selected ? Math.max(0, Math.min(focus.length, left - 2)) : 0
     left -= focusN ? focusN + 2 : 0
-    const plans = await read($, plansAtom)
     const planN = Math.max(0, Math.min(6, plans.length, left - 2))
     left -= planN ? planN + 2 : 0
     const actN = Math.max(0, Math.min(6, beats.length, left - 2))
@@ -1296,7 +1348,10 @@ export const register: Register = on => {
         )}
 
         <Box flexDirection="column" marginTop={1}>
-          {section('ORCHESTRATION', n ? `${n} wires · ${live} live${n > 1 ? ` · 1-${Math.min(9, n)} focus` : ' · 1 focus'}` : 'no team yet')}
+          {section(
+            'ORCHESTRATION',
+            (n ? `${n} wires · ${live} live${n > 1 ? ` · 1-${Math.min(9, n)} focus` : ' · 1 focus'}` : 'no team yet') + (plans.length ? ` · ◷ ${plans.length} scheduled` : ''),
+          )}
           {n === 0 ? (
             <Text dimColor>Members appear when the lead spawns agents, messages a session, or prompts a herdr pane.</Text>
           ) : (
