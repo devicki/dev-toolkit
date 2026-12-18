@@ -36,6 +36,10 @@ export type Member = {
   pane?: string
   /** herdr: the session id herdr's integration reports for the agent in that pane (a Claude session's own id). */
   sid?: string
+  /** A Claude agent's latest progress, as the engine sums it up (`$.agent.list()` label), when it says more than its task. */
+  now?: string
+  /** When it last showed a sign of life (a tool call, a model request, new progress): a long silence reads `quiet`. */
+  lastAt?: number
   /** herdr: the permission mode it runs in, one word (`bypass` for any CLI's skip-every-check mode), from its launch flags or footer. */
   mode?: string
   /** herdr: when the lead last prompted it; idle reports just after are stale. */

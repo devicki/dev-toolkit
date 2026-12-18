@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Member } from '../types'
-import { fromAgent, modeOfArgs, modeOnScreen, shapeOf, launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
+import { byUrgency, finishedToDrop, progressOf, FINISHED_MS, JOB_FINISHED_MS, fromAgent, modeOfArgs, modeOnScreen, shapeOf, launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
 
 test('herdrCalls finds who the lead talks to, through quotes, options and chains', async () => {
   expect(herdrCalls(`herdr agent prompt wN:p2 "Review the diff; report \\"only\\" bugs" --wait --timeout 120000`)).toEqual([
@@ -358,4 +358,24 @@ test("a member's permission mode, one word whatever its CLI calls it: from its l
   expect(modeOnScreen('claude', 'x\n  ? for shortcuts')).toBe('default')
   expect(modeOnScreen('claude', 'a dialog is open')).toBeUndefined()
   expect(modeOnScreen('devin', 'SWE-2 Flash Medium · bypass                    167k (64%)')).toBe('bypass')
+})
+
+test('the layout: the urgent first and the finished last, newest first; a tail branch for the folded; finished members leave in time', async () => {
+  const at = (state: Member['state'], id: string, addedAt: number, stateAt?: number) => member({ id, name: id, state, addedAt, stateAt })
+  const list = [at('done', 'old', 0, 10), at('working', 'w', 1), at('reply', 'r', 2), at('blocked', 'b', 3), at('idle', 'i', 4), at('failed', 'new', 5, 20)]
+  expect(byUrgency(list).map(m => m.id)).toEqual(['b', 'w', 'r', 'i', 'new', 'old'])
+  // Two members and a tail: the tail is the trunk's last branch, one row under them.
+  const fan = fanout(2, [true, true], true)
+  expect(fan.trunk(1)).toBe('╭')
+  expect(fan.trunk(7)).toBe('╰')
+  expect(fan.rows).toBeGreaterThanOrEqual(8)
+  const now = FINISHED_MS + 1000
+  const job = member({ id: 'job:b1', kind: 'job', state: 'done', addedAt: 0, stateAt: now - JOB_FINISHED_MS - 1 })
+  const parent = member({ id: 'herdr:wN:p2', state: 'done', addedAt: 0, stateAt: 0 })
+  const child = member({ id: 'grok:c1', kind: 'subagent', parent: 'herdr:wN:p2', state: 'working', addedAt: 0 })
+  const fresh = member({ id: 'herdr:wN:p3', state: 'done', addedAt: 0, stateAt: now - 1000 })
+  const focused = member({ id: 'herdr:wN:p4', state: 'failed', addedAt: 0, stateAt: 0 })
+  expect(finishedToDrop([job, parent, child, fresh, focused], now, 'herdr:wN:p4').map(m => m.id)).toEqual(['job:b1'])
+  expect(progressOf('Writing parser tests', 'Map callers', 'map every caller')).toBe('Writing parser tests')
+  expect(progressOf('Map callers', 'Map callers', 'x')).toBeUndefined()
 })

@@ -1,5 +1,14 @@
 # teamwire 플러그인 변경 이력
 
+## 0.1.25
+화면 개편(Fable 5.2 리뷰 3·4위):
+- 팀원을 급한 순서로 배치: NEEDS YOU → WORKING → REPLY → IDLE. 숫자키 `1`~`9`도 그려진 순서를 따름
+- 끝난 팀원은 줄기 끝 한 줄로 접음: `╰─┄┄ ✓ api-check · × lint · + 6 more · c clears`. 이름을 누르면 FOCUS가 열림
+- 끝난 팀원은 10분 뒤, 팀장의 백그라운드 작업은 2분 뒤 자동으로 목록에서 빠짐. FOCUS 중인 팀원과 일하는 자식이 있는 부모는 남음. 빠진 팀원의 이름은 ACTIVITY·COMMS에 계속 이름으로 나옴
+- 맡은 일 줄에 지금 하는 일 표시: `now: …`는 엔진의 진행 요약(`$.agent.list()` label). 도구 호출·모델 요청·진행 변화가 5분 넘게 없으면 산호색 `quiet 6m`. FOCUS에도 `now`
+- 시간·사용량은 오른쪽 정렬, 이름은 24칸까지
+- ORCHESTRATION 머리에 팀의 예약 작업 수 `◷ 2 scheduled`. SCHEDULED 섹션이 자리를 못 받아도 보임
+
 ## 0.1.24
 - 팀원의 권한 모드 표시: herdr 팀원 정보 줄 끝에 실행 권한을 한 단어로 보여 줌
   - CLI마다 다른 "모두 허용" 모드는 `bypass`(산호색)로 통일: Claude `--dangerously-skip-permissions`, Codex `--dangerously-bypass-approvals-and-sandbox`/`--yolo`/`-a never -s danger-full-access`, Grok `--always-approve`, Devin `--permission-mode bypass`, Gemini `--yolo`
