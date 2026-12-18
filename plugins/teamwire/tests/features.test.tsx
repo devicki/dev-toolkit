@@ -658,7 +658,10 @@ test("each herdr member shows the permission mode it runs in: launch flags for a
   on('clock.every', () => ({ value: undefined }) as never)
   on('ui.open', () => ({ value: { isPlaced: true } }) as never)
   on('ui.toast', () => ({ value: undefined }) as never)
-  const list = JSON.stringify({ result: { agents: [{ agent: 'codex', agent_status: 'working', pane_id: 'wN:p2' }, { agent: 'claude', agent_status: 'working', pane_id: 'wN:p3' }] } })
+  const list = JSON.stringify({ result: { agents: [{ agent: 'codex', agent_status: 'working', pane_id: 'wN:p2' }, { agent: 'claude', agent_status: 'working', pane_id: 'wN:p3' }, { agent: 'grok', agent_status: 'working', pane_id: 'wN:p4' }] } })
+  // grok started with no flag: its own config says always-approve.
+  on('env.get', (_, e) => ({ value: (e as { name: string }).name === 'HOME' ? '/home/me' : undefined }) as never)
+  on('fs.read', (_, e) => ({ value: (e as { path: string }).path === '/home/me/.grok/config.toml' ? '[ui]\nyolo = false\npermission_mode = "always-approve"\n' : '' }) as never)
   const procs = (pane: string) =>
     JSON.stringify({
       result: {
@@ -666,7 +669,9 @@ test("each herdr member shows the permission mode it runs in: launch flags for a
           foreground_processes:
             pane === 'wN:p2'
               ? [{ argv: ['/usr/lib/node_modules/@openai/codex/bin/codex', '--dangerously-bypass-approvals-and-sandbox'], pid: 11 }]
-              : [{ argv: ['claude', '--resume', 'x'], pid: 12 }, { argv: ['node', 'mcp-relay', '--bearer-token', 'SECRET'], pid: 13 }],
+              : pane === 'wN:p4'
+                ? [{ argv: ['grok'], pid: 14 }]
+                : [{ argv: ['claude', '--resume', 'x'], pid: 12 }, { argv: ['node', 'mcp-relay', '--bearer-token', 'SECRET'], pid: 13 }],
         },
       },
     })
@@ -678,11 +683,12 @@ test("each herdr member shows the permission mode it runs in: launch flags for a
   })
   on('tool.call', () => ({ result: 'ok', text: 'ok' }) as never)
 
-  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "Port it"; herdr agent prompt wN:p3 "Test it"` } as never)
+  await $.tool.call({ tool: 'Bash', command: `herdr agent prompt wN:p2 "Port it"; herdr agent prompt wN:p3 "Test it"; herdr agent prompt wN:p4 "Review it"` } as never)
   const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
   const rows = flat((await ui.drawn()) as Node)
   expect(rows).toMatch(/herdr · codex · bypass/)
   expect(rows).toMatch(/herdr · claude · accept edits/)
+  expect(rows).toMatch(/herdr · grok · bypass/)
   expect(rows).not.toContain('SECRET')
   await ui.unmount()
 })
@@ -726,7 +732,7 @@ test('a member waiting on a permission question is put to the lead once; the lea
   on('prompt.submit', (_, e) => (submitted.push((e as { text: string }).text), { text: (e as { text: string }).text }) as never)
   on('turn.complete', (_, e) => ({ text: (e as { answer: string }).answer }) as never)
   const list = () => JSON.stringify({ result: { agents: [{ agent: 'claude', agent_status: status, pane_id: 'wN:p2', name: 'reviewer' }] } })
-  const screen = `● Checking\n Bash command\n   python3 -c "print(42)"\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for: python3 *\n   3. No\n\n esc to cancel`
+  const screen = `● Checking\n────────────────────────────────\n Bash command\n   python3 -c "print(42)"\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and don't ask again for: python3 *\n   3. No\n\n esc to cancel`
   on('process.run', (_, e) => {
     const argv = (e as { argv: string[] }).argv
     if (argv[2] === 'send-keys') return (keys.push(argv.slice(4)), ok(''))
@@ -759,10 +765,10 @@ test('a member waiting on a permission question is put to the lead once; the lea
   const ui = await $.ui.mount({ plugin: 'teamwire', surface: 'terminal', component: 'Pane', requestId: 'teamwire', props: PROPS, viewport: { columns: 112, rows: 60 } } as never)
   expect(flat((await ui.drawn()) as Node)).toContain('approved by lead')
   await ui.unmount()
-  // Nothing on screen to answer: nothing is pressed.
+  // Not waiting any more: nothing is pressed.
   status = 'working'
   const none = (await $.tool.call({ tool: 'mcp__teamwire__answer_member', member: 'reviewer', decision: 'deny' } as never)) as { result: string }
-  expect(none.result).toContain('no permission question')
+  expect(none.result).toContain('not waiting on a question')
   expect(keys).toHaveLength(1)
 })
 

@@ -28,6 +28,7 @@ import {
   jobsOnScreen,
   oneShotAt,
   questionOnScreen,
+  modeOfConfig,
   answerKeys,
   byUrgency,
   finishedToDrop,
@@ -503,7 +504,17 @@ const launchMode = async ($: EngineInterface, a: HerdrAgent): Promise<{ pid?: nu
   try {
     const procs = (JSON.parse(r.stdout) as { result: { process_info: { foreground_processes: { argv: string[]; pid: number }[] } } }).result.process_info.foreground_processes
     const own = procs.find(p => (p.argv[0] ?? '').replace(/^.*\//, '').startsWith(a.agent))
-    return own ? { pid: own.pid, mode: modeOfArgs(a.agent, own.argv.slice(1)) } : {}
+    if (!own) return {}
+    // Flags first; with none, the CLI's own config decides (grok's may well say always-approve).
+    const flagged = modeOfArgs(a.agent, own.argv.slice(1))
+    if (flagged || (a.agent !== 'grok' && a.agent !== 'codex')) return { pid: own.pid, mode: flagged }
+    const home = await $.env.get('HOME').catch(() => undefined)
+    const dir =
+      a.agent === 'grok'
+        ? (await $.env.get('GROK_HOME').catch(() => undefined)) || `${home}/.grok`
+        : (await $.env.get('CODEX_HOME').catch(() => undefined)) || `${home}/.codex`
+    const configured = modeOfConfig(a.agent, String(await $.fs.read(`${dir}/config.toml`).catch(() => '')))
+    return { pid: own.pid, mode: configured ?? 'default' }
   } catch {
     return {}
   }
@@ -630,7 +641,8 @@ const tellLead = async ($: EngineInterface) => {
       `[teamwire] ${m.name} (herdr ${m.engine}${m.mode ? `, ${m.mode}` : ''}) waits for approval on the work you handed it${m.role ? ` ("${oneLine(m.role, 120)}")` : ''}:`,
       '',
       '```',
-      m.ask,
+      // A fence inside the question would end this one early: the member's screen does not get to write outside it.
+      m.ask.replace(/`{3,}/g, "'''"),
       '```',
       '',
       `Review it against that task. To answer, call the tool mcp__teamwire__${ANSWER} with member "${m.name}" and decision "approve" (allows it once) or "deny". If it reaches beyond the task, deny it or ask the person.`,
@@ -647,9 +659,16 @@ const answer = async ($: EngineInterface, who: string, decision: 'approve' | 'de
   if (!m || m.kind !== 'herdr') return `No herdr member "${who}" in this team.`
   const a = (await herdrAgents($))?.find(x => x.pane_id === m.pane || x.name === m.id.slice('herdr:'.length))
   if (!a) return `${m.name} is not running.`
+  if (a.agent_status !== 'blocked') return `${m.name} is not waiting on a question now; nothing was sent.`
   const screen = await $.process.run(['herdr', 'agent', 'read', a.pane_id, '--source', 'visible']).catch(() => undefined)
   const q = screen?.exitCode === 0 ? questionOnScreen(screen.stdout) : undefined
   if (!q) return `${m.name} shows no permission question now; nothing was sent.`
+  // Only the question the lead was shown: one that changed since is put to it again, not answered blind.
+  if (q.text !== m.ask) {
+    await patch($, m.id, x => ({ ...x, ask: q.text }))
+    return `The question on ${m.name}'s screen is not the one you were shown; nothing was sent. It now reads:\n${q.text}\nAnswer again if it still fits the task.`
+  }
+  if (q.cut && decision === 'approve') return `teamwire cannot see the top of ${m.name}'s question, so it may be cut; nothing was sent. Answer it in that pane, or ask the person.`
   const keys = answerKeys(q, decision)
   if (!keys) return `teamwire cannot tell which option ${decision === 'approve' ? 'allows it once' : 'refuses it'}; nothing was sent. The question:\n${q.text}`
   const sent = await $.process.run(['herdr', 'agent', 'send-keys', a.pane_id, ...keys]).catch(() => undefined)

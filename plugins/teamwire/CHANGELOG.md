@@ -12,6 +12,12 @@
 - FOCUS에 팀원이 기다리는 질문(`waits on`) 표시
 - SCHEDULED의 프롬프트를 누르면 FOCUS에 주인, 반복 방식과 다음 실행, 프롬프트 전문을 펼침(다시 누르면 닫힘)
 - FOCUS의 "press N to close"가 화면에 그려진 순서의 번호를 가리키도록 수정
+- 승인 대행 안전장치(보안 리뷰 반영)
+  - 질문은 대화창 맨 위(실선·상자 모서리)까지 통째로 읽고, 맨 위가 안 보이면 잘렸을 수 있다고 보고 대신 승인하지 않음
+  - 알림 안의 코드펜스(```)는 지워 질문이 알림 형식을 벗어나지 못함
+  - `answer_member`는 팀원이 실제로 승인 대기(blocked) 중이고, 화면의 질문이 팀장에게 보여 준 질문과 같을 때만 누름. 다르면 새 질문을 돌려주고 아무것도 누르지 않음
+  - 누르는 선택지는 정확히 `Yes`·`Yes, proceed`(한 번 허용)와 `No`·`No, and tell … (esc)`(거부)만
+- 권한 모드: 실행 옵션에 권한이 없으면 CLI의 설정 파일에서 읽음. grok `~/.grok/config.toml`의 `[ui] permission_mode`·`yolo`, Codex `~/.codex/config.toml`의 `approval_policy`·`sandbox_mode`. 이 머신의 grok처럼 설정이 `always-approve`이면 옵션 없이 띄워도 `bypass`로 표시(이전에는 `default`로 잘못 표시)
 
 ## 0.1.26
 - Claude 팀원이 백그라운드 셸과 예약(cron)을 함께 가지면 화면 하단이 `2 background tasks`로 묶어 표시하는데, 이를 못 읽어 백그라운드 작업 중인 팀원이 REPLY READY로 보이던 문제 수정(데모에서 발견). 이제 `N background tasks`도 백그라운드 작업으로 읽어 WORKING을 유지하고 `bg 2 background tasks`로 표시. 예약만 있을 때는 Claude가 아무것도 표시하지 않으므로, 이 문구가 보이면 실제로 도는 작업이 있다는 뜻

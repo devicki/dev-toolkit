@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Member } from '../types'
-import { answerKeys, questionOnScreen, byUrgency, finishedToDrop, progressOf, FINISHED_MS, JOB_FINISHED_MS, fromAgent, modeOfArgs, modeOnScreen, shapeOf, launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
+import { answerKeys, questionOnScreen, byUrgency, finishedToDrop, progressOf, FINISHED_MS, JOB_FINISHED_MS, fromAgent, modeOfArgs, modeOfConfig, modeOnScreen, shapeOf, launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
 
 test('herdrCalls finds who the lead talks to, through quotes, options and chains', async () => {
   expect(herdrCalls(`herdr agent prompt wN:p2 "Review the diff; report \\"only\\" bugs" --wait --timeout 120000`)).toEqual([
@@ -349,9 +349,16 @@ test("a member's permission mode, one word whatever its CLI calls it: from its l
   expect(modeOfArgs('codex', ['--full-auto'])).toBe('auto')
   expect(modeOfArgs('codex', ['-a', 'never', '-s', 'danger-full-access'])).toBe('bypass')
   expect(modeOfArgs('codex', ['-a', 'on-request'])).toBe('asks')
-  expect(modeOfArgs('codex', [])).toBe('default')
+  // No flag: the CLI's config decides (modeOfConfig), else it is shown as default.
+  expect(modeOfArgs('codex', [])).toBeUndefined()
   expect(modeOfArgs('grok', ['--always-approve'])).toBe('bypass')
-  expect(modeOfArgs('grok', [])).toBe('default')
+  expect(modeOfArgs('grok', [])).toBeUndefined()
+  expect(modeOfConfig('grok', '[cli]\nchannel = "unified"\n\n[[marketplace.sources]]\nname = "x"\n\n[ui]\nyolo = false\npermission_mode = "always-approve"\n')).toBe('bypass')
+  expect(modeOfConfig('grok', '[ui]\nyolo = true\n')).toBe('bypass')
+  expect(modeOfConfig('grok', '[ui]\ncompact_mode = false\n')).toBeUndefined()
+  expect(modeOfConfig('codex', 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n[projects."/x"]\ntrust_level = "trusted"\n')).toBe('bypass')
+  expect(modeOfConfig('codex', 'approval_policy = "on-request"\n')).toBe('asks')
+  expect(modeOfConfig('codex', '[projects."/x"]\napproval_policy = "never"\n')).toBeUndefined()
   expect(modeOfArgs('devin', ['--permission-mode', 'bypass'])).toBe('bypass')
   expect(modeOfArgs('gemini', ['--approval-mode', 'auto_edit'])).toBe('accept edits')
   expect(modeOfArgs('gemini', ['--yolo'])).toBe('bypass')
@@ -383,7 +390,8 @@ test('the layout: the urgent first and the finished last, newest first; a tail b
   expect(progressOf('Map callers', 'Map callers', 'x')).toBeUndefined()
 })
 
-const CLAUDE_ASK = ` Bash command
+const CLAUDE_ASK = `────────────────────────────────────────
+ Bash command
  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌
    python3 -c "print(42)"
    Run a Python one-liner
@@ -409,13 +417,18 @@ test("a member's permission question, read off its screen; approve presses the p
   expect(q.options.map(o => o.n)).toEqual(['1', '2', '3', '4'])
   expect(answerKeys(q, 'approve')).toEqual(['1'])
   expect(answerKeys(q, 'deny')).toEqual(['4'])
+  expect(q.cut).toBe(false)
+  // Claude Code's never-ask-again option, with its curly apostrophe, is never the answer; nor is auto mode.
+  expect(answerKeys({ text: '', cut: false, options: [{ n: '2', label: 'Yes, and don’t ask again for: python3 *', selected: false }, { n: '3', label: 'Yes, and switch to auto mode', selected: false }] }, 'approve')).toBeUndefined()
   const c = questionOnScreen(CODEX_ASK)!
   expect(c.text).toContain('$ rm -rf build')
+  // No frame top in sight: it may be cut, and the lead may not approve it.
+  expect(c.cut).toBe(true)
   expect(answerKeys(c, 'approve')).toEqual(['1'])
   expect(answerKeys(c, 'deny')).toEqual(['3'])
   // Never the option that stops asking.
-  expect(answerKeys({ text: '', options: [{ n: '1', label: "Yes, and don't ask again", selected: true }] }, 'approve')).toBeUndefined()
+  expect(answerKeys({ text: '', cut: false, options: [{ n: '1', label: "Yes, and don't ask again", selected: true }] }, 'approve')).toBeUndefined()
   // An update prompt is no permission question.
   expect(questionOnScreen('› 1. Update now (runs `npm install -g @openai/codex`)\n  2. Skip\n  3. Skip until next version')).toBeUndefined()
-  expect(answerKeys({ text: '', options: [{ n: '1', label: 'Yes', selected: true }] }, 'deny')).toEqual(['esc'])
+  expect(answerKeys({ text: '', cut: false, options: [{ n: '1', label: 'Yes', selected: true }] }, 'deny')).toEqual(['esc'])
 })
