@@ -515,13 +515,16 @@ export function questionOnScreen(screen: string): Question | undefined {
     return { n: m[2]!, label: m[3]!.trim(), selected: !!m[1] }
   })
   if (!options.some(o => /^yes\b/i.test(o.label))) return
-  // The whole question, up to the frame's top (a solid rule, or a box's corner); none within 40 lines, and it may be cut.
+  // The whole question, up to the frame's top: a rule (or a box's corner) from the first column across the pane. What the dialog
+  // shows inside sits indented, so a command that prints a rule cannot pass for the top; a rule-like line inside, and it may be cut.
+  const isTop = (l: string) => /^(─{20,}\s*$|[╭┌]─)/.test(l)
   let top = first - 1
-  while (top >= 0 && first - top <= 40 && !/^\s*(─{10,}|[╭┌])/.test(lines[top]!)) top--
-  const cut = top < 0 || first - top > 40
-  // Rules and frames (box drawing, U+2500–U+257F) say nothing of what is asked.
-  const asked = lines.slice(Math.max(0, top + 1), first).filter(l => l.trim() && !/^[\s\u2500-\u257f-]+$/.test(l))
-  return { text: [...asked.map(l => l.trim()), ...options.map(o => `${o.n}. ${o.label}`)].join('\n'), options, cut }
+  while (top >= 0 && first - top <= 40 && !isTop(lines[top]!)) top--
+  const inside = lines.slice(Math.max(0, top + 1), first)
+  const cut = top < 0 || first - top > 40 || inside.some(l => /^\s*[─━]{10,}\s*$/.test(l))
+  // Nothing is dropped: a line of rules only (the dialog's own separators) reads `---`.
+  const asked = inside.filter(l => l.trim()).map(l => (/^[\s\u2500-\u257f]+$/.test(l) ? '---' : l.trim()))
+  return { text: [...asked, ...options.map(o => `${o.n}. ${o.label}`)].join('\n'), options, cut }
 }
 
 /** The keys that answer a question once: approve picks the plain yes (never "don't ask again"), deny picks no, else cancels. */
