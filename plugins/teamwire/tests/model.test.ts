@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 
 import type { Member } from '../types'
-import { launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
+import { fromAgent, shapeOf, launchPrompt, briefLine, busyCount, endedTasks, jobsOnScreen, oneShotAt, plansOf, fromGrokSub, nest, cells, fitRow, shineAt, shineRuns, fromSession, sessionFor, oneLine, padCells, chronicle, dur, fanout, gauge, isStale, kTokens, STALE_MS, flowOf, expandCalls, fromHerdr, herdrCalls, modelOnScreen, runs, shortModel, wireCells, wrapCells } from '../hooks/model'
 
 test('herdrCalls finds who the lead talks to, through quotes, options and chains', async () => {
   expect(herdrCalls(`herdr agent prompt wN:p2 "Review the diff; report \\"only\\" bugs" --wait --timeout 120000`)).toEqual([
@@ -317,4 +317,21 @@ test('scheduled prompts: a one-shot fires at the time its fields fix; the team l
   ])
   // A pane whose session herdr names takes only that session's board: one that started over leaves the old board out.
   expect(plansOf(boards, 'me', [member({ id: 'herdr:wN:p2', pane: 'wN:p2', sid: 's9' })]).map(p => p.id)).toEqual(['mine'])
+})
+
+test("an agent's own status: waiting on its own work is still work; stopped is done, not failed", async () => {
+  expect(fromAgent('waiting')).toBe('working')
+  expect(fromAgent('killed')).toBe('done')
+  expect(fromAgent('failed')).toBe('failed')
+  expect(fromAgent('idle')).toBe('idle')
+})
+
+test('a command as its shape: syntax, herdr verbs and flags stay; names, paths, panes, numbers and words go', async () => {
+  expect(shapeOf(`ACME_DIR=/srv/acme; herdr agent prompt wN:p2 "ACME-4521 결제 스펙 검토: $ACME_DIR/spec.md" 2>/dev/null`)).toBe(
+    `V1=<path>; herdr agent prompt <pane> "<words> $V1<path>" 2>/dev/null`,
+  )
+  expect(shapeOf(`deploy_acme() { herdr agent prompt "$1" "$2" --wait --timeout 180000; }; deploy_acme MEMBER1 "fix the billing bug"`)).toBe(
+    `<words>() { herdr agent prompt "$1" "$2" --wait --timeout <n>; }; <words> MEMBER1 "<words>"`,
+  )
+  expect(shapeOf(`herdr pane run PANE1 'claude-yolo "Read ~/work/brief.md and do it"'`)).toBe(`herdr pane run PANE1 'claude-yolo "<words> <path> <words> do <words>"'`)
 })

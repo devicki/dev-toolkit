@@ -18,8 +18,8 @@
 - **FOCUS**：按成員名稱（或編號 `1`–`9`）可展開完整工作內容、模型、時間、用量與最近的訊息；再按一次關閉。
 - **ACTIVITY**：加入、開始工作、`finished in 34s · reply ready`、`done`、`failed`、`needs you`、`answer read by lead`，以及最後一位成員完成時的 `team stood down · 4 members · 3m 20s`。
 - **COMMS**：最近的指示與訊息，`發送方 → 接收方`、第一行內容與經過時間。
-- **通知**：成員等待核准或回答時顯示提示與桌面通知（透過你設定的通知管道）；回覆就緒、失敗、團隊收工時顯示提示。
-- **狀態列**：面板關閉或沒有繪製時，在提示字元下方以一行摘要：`◆ team 2 working · 1 reply · ctx 38% · /teamwire`
+- **通知**：有成員需要人回答時，通知列會以一行顯示是誰（`▲ reviewer needs you`），並透過你設定的通知管道送出桌面通知，其他提示不會把這行擠掉。只計算需要人回答、且開啟超過 1.5 秒的工具呼叫，因此 auto 模式分類器立即處理的請求不會出現。回覆就緒（面板在畫面上，或領導正在等該成員時省略）、失敗、團隊收工時顯示提示；收工通知只計算這段期間工作過的成員，若只是領導等待的單一代理則不顯示。
+- **狀態列**：面板關閉或沒有繪製、且有成員在工作或有回覆等待時，在提示字元下方以一行摘要：`◆ team 2 working · 1 reply · ctx 38% · /teamwire`
 - **背景工作**：領導在背景執行的 shell 與監看（monitor）會以專屬的線接在領導下，顯示為 `background · shell` / `background · monitor`。名稱是工作的用途（description），任務是執行的指令；結束後變成 `DONE`（以失敗結束則為 `FAILED`）。只有背景工作時不會開啟面板或發出通知。herdr 中的 Claude 成員會在任務列末端顯示自己的背景工作（`bg 1 shell, 1 monitor`）。
 - **意見回饋**：對領導說「送出 teamwire 意見回饋：…」或執行 `/teamwire:feedback`，代理會讀取 teamwire 看到的內容（工具 `feedback_evidence`：成員、ACTIVITY、領導最近 20 筆呼叫 herdr 的指令與 teamwire 從每筆讀到的內容），並在 [devicki/dev-toolkit](https://github.com/devicki/dev-toolkit/issues?q=label%3Ateamwire-feedback) 以 `teamwire-feedback` 標籤撰寫 GitHub issue。issue 只包含修正 teamwire 需要的資訊：版本、症狀，以及名稱、路徑、工作內容全部換成佔位符的指令形態，不寫是哪個專案或公司的工作。你讀過草稿並同意後才會發出；此儲存庫是公開的。
 - **SCHEDULED**：把團隊的排程提示依執行時間先後列在同一個清單：領導自己的 cron、`/loop`、wakeup，以及每位 herdr 成員的排程，格式為 `擁有者 · every 5 minutes · next 14:30 · 提示`（只執行一次的為 `once · next 14:45`）。每個工作階段的 teamwire 會把自己的排程放到外掛儲存區（使用者的各工作階段共用的檔案）的看板上，領導再依 herdr 回報的成員面板工作階段 ID 找到該看板。排程執行時會記在 ACTIVITY。成員也要使用 teamwire 才會出現在這裡。

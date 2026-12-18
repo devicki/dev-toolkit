@@ -30,8 +30,6 @@ export type Member = {
   /** Claude agents: tool calls made and output tokens spent. */
   tools?: number
   outTokens?: number
-  /** A tool call of its own is waiting on the person's approval. */
-  asking?: boolean
   /** peer: the status file (`<pid>.json` under the Claude config dir's `sessions/`) it was found in. */
   session?: string
   /** herdr: the pane it lives in, once resolved. */
@@ -48,6 +46,8 @@ export type Member = {
   parent?: string
   /** A Claude agent the engine ran in the background: its Agent call returns at once. */
   bg?: boolean
+  /** A workflow script's agent: never in `$.agent.list()`, so it ends at its own turn's end. */
+  wf?: boolean
   /** herdr claude: the background work its own footer counts (`1 shell, 1 monitor · 2 agents`). */
   jobs?: string
   addedAt: number

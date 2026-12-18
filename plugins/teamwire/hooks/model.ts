@@ -24,6 +24,8 @@ const VERBS: Record<string, HerdrCall['verb']> = {
   'pane wait-output': 'wait',
 }
 /** herdr's agent kinds, as a command or an alias of one (`claude-yolo`, `cursor-agent`). */
+/** Whether a word names a CLI agent herdr knows, or an alias of one. */
+export const isAgentCli = (word: string) => AGENT_CLI.test(word)
 const AGENT_CLI = /^(pi|claude|codex|gemini|cursor|devin|agy|cline|omp|mastracode|opencode|copilot|kimi|kiro|droid|amp|grok|hermes|kilo|qodercli|qwen|letta|maki|muse)(-[\w-]+)?$/
 const VALUED = new Set(['--source', '--until', '--timeout', '--lines', '--machine', '--session', '--remote'])
 const SEP = '\u0000'
@@ -387,6 +389,34 @@ export function plansOf(boards: Board[], self: string, members: Member[]): Plan[
   return plans.sort((a, b) => (a.fireAt ?? Infinity) - (b.fireAt ?? Infinity))
 }
 
+// Words a command's shape keeps: the shell's own, herdr's verbs, the tools a lead pipes through.
+const SHAPE_KEEP = new Set(
+  'herdr agent pane tab workspace prompt send keys send-keys send-text run read wait wait-output create start close list rename focus split delegate.py python3 bash sh for in do done if then else fi while until case esac function local export sleep echo cat jq printf true false /dev/null Enter'.split(' '),
+)
+
+/**
+ * A command or a task as its shape, for a feedback report: the shell's syntax, herdr's verbs and flags and `$1`…`$9` stay; a variable
+ * becomes `$V1` (the same name, the same number, through `vars`), a path `<path>`, a pane `<pane>`, a number past two digits `<n>`,
+ * and the words between `<words>`. Tokens `MEMBER1`, `PANE1` (a caller's own placeholders) stay.
+ */
+export function shapeOf(text: string, vars = new Map<string, string>()): string {
+  const v = (name: string) => vars.get(name) ?? (vars.set(name, `V${vars.size + 1}`), vars.get(name)!)
+  return text
+    .replace(/(^|[\s;&|(])([A-Za-z_]\w*)=/g, (_, pre: string, name: string) => `${pre}${v(name)}=`)
+    .replace(/\$\{?([A-Za-z_]\w*)\}?|\$\d|--?[A-Za-z][\w-]*|[^\s"'`$|&;<>(){}\\=]+/g, (t, name?: string) => {
+      if (name) return `$${v(name)}`
+      if (/^\$\d$|^--?[A-Za-z]|^(MEMBER|PANE)\d+$|^V\d+$/.test(t) || SHAPE_KEEP.has(t)) return t
+      const base = t.replace(/^.*\//, '')
+      if (base === 'herdr' || DELEGATE.test(t) || AGENT_CLI.test(base)) return base
+      if (/^\d{1,2}$/.test(t)) return t
+      if (/^\d+$/.test(t)) return '<n>'
+      if (t.includes('/')) return '<path>'
+      if (/^\w+:p\w+$/.test(t)) return '<pane>'
+      return '<w>'
+    })
+    .replace(/<w>(?:\s+<w>)*/g, '<words>')
+}
+
 /** A Claude model id as a short label: `claude-haiku-5-5` → `haiku 5.5`. */
 export const shortModel = (m: string) => m.replace(/^claude-/, '').replace(/\[.*\]$/, '').replace(/-(\d+)-(\d+).*$/, ' $1.$2')
 
@@ -450,10 +480,11 @@ export function fromSession(m: Member, f: SessionFile | undefined, files: string
 
 /** A Claude agent's AgentStatus as a member state. */
 export function fromAgent(status: string): MemberState {
-  if (status === 'running' || status === 'pending') return 'working'
-  if (status === 'waiting') return 'blocked'
+  // `waiting` is on its own background work, a child agent or a plan: still at it. A question to the person comes as an ask.
+  if (status === 'running' || status === 'pending' || status === 'waiting') return 'working'
   if (status === 'idle') return 'idle'
-  if (status === 'completed') return 'done'
+  // `killed` is stopped, by the person or by Claude: no failure.
+  if (status === 'completed' || status === 'killed') return 'done'
   return 'failed'
 }
 
