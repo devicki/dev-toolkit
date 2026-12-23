@@ -76,7 +76,8 @@ def pane_tail(name: str, lines: int = 25) -> str:
 def start(name: str, cwd: str, model: str | None, effort: str | None) -> dict:
     # One tab per grok: several split panes in the lead's tab get too small to watch.
     r = herdr("tab", "create", "--workspace", os.environ["HERDR_WORKSPACE_ID"], "--cwd", cwd,
-              "--label", f"grok:{name}", "--no-focus")
+              "--label", f"grok:{name}", "--no-focus",
+              "--env", f"HERDR_TEAM_LEAD_PANE={os.environ['HERDR_PANE_ID']}")  # herdr-team: join the lead's team
     if not r:
         print("✘ tab create failed", file=sys.stderr)
         finish("gone")

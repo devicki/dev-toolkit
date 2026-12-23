@@ -31,6 +31,7 @@ test_new_tab() {
   D run --name g1 --brief brief.md
   last | grep -q '^DELEGATE_EXIT=0 ok name=g1 tab=w1:t1 report=.*g1-.*\.report\.md$'
   assert_eq "$(state "s['tabs']['w1:t1']")" "grok:g1"
+  assert_eq "$(state "[a for a in s['argvlog'] if a[:2] == ['tab', 'create']][0][-2:]")" "['--env', 'HERDR_TEAM_LEAD_PANE=w1:p0']"
   assert_eq "$(state "s['agents']['g1']['argv']")" "['--always-approve']"
   grep -q 'GROK_DONE' "$WORK"/tmp/dstack-*/g1-*.task.md
   grep -q '^do it$' "$WORK"/tmp/dstack-*/g1-*.task.md

@@ -1,5 +1,8 @@
 # dstack plugin changelog
 
+## 0.2.3
+- `delegate.py`: a new grok tab is opened with `--env HERDR_TEAM_LEAD_PANE=<lead pane>`, so herdr-team joins the grok to the delegating lead's team automatically. If the delegating pane is not a team lead, nothing changes.
+
 ## 0.2.2
 - `herdr-grok-delegate`: reuse a live grok only when the new work strictly needs state in that session (a process it still runs), matching poteto-mode's fresh-subagent default. Fix rounds, follow-ups, and retries go to a fresh grok with the prior brief and report; close the tab once the result is reviewed. A user who asks to continue in the same tab still gets it.
 - `herdr-grok-delegate`: a grok that stopped without a report (exit 8) is answered through a fresh grok, not the same session. After a timeout (exit 6), `delegate.py wait` keeps waiting on the same task without sending a new prompt.
