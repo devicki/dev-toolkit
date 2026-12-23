@@ -9,6 +9,7 @@ st = json.loads(state_path.read_text()) if state_path.exists() else {"agents": {
 mode = os.environ.get("FAKE_MODE", "ok")
 args = sys.argv[1:]
 st["log"].append(" ".join(args[:2]))
+st.setdefault("argvlog", []).append(args)
 
 
 def out(result):
