@@ -32,7 +32,7 @@ The top-level MCP tools `mcp__grokbot__ask` and `mcp__grokbot__check` talk to th
 
 ## Step 1: ask
 - Write one self-contained message: who is asking (the user, via Claude Code), the relevant facts, and the answer shape wanted. The bot cannot see this conversation.
-- Call `grokbot__ask` through `call_tool` with the bot name.
+- Call `grokbot__ask` through `call_tool` with `input.agent` (the bot name).
 - For work that takes a long time, ask the bot to start its final report with a clear marker (for example `FINAL REPORT`), so a later check can tell it from a progress note.
 
 ## Step 2: results

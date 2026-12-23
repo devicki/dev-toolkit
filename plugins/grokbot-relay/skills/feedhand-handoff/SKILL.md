@@ -43,7 +43,7 @@ After the user picks an angle, fill the template below.
 
 1. Show the full request to the user.
 2. Send only after they explicitly confirm sending this request.
-3. Call `grokbot__ask` with name `Feedhand` and the message below.
+3. Call `grokbot__ask` through `call_tool` with `input.agent: "Feedhand"` and the message below.
 4. Report Feedhand's status as-is (for example "draft ready for review in Feedhand"). If it returns `status: "running"`, tell the user, and call `grokbot__check` for Feedhand only when they ask.
 
 ## Rules
